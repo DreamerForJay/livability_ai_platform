@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import re
+import unicodedata
 from dataclasses import dataclass
 
 import pandas as pd
@@ -42,22 +44,63 @@ ADDRESS_ALIASES = {
 }
 
 
+CITY_PREFIX = "台中市"
+
+# A short district name followed by one of these is a road or street name, not the district
+# (e.g. 大雅路 is in 北區, 太平路 is in 東區), so it must not resolve to that district.
+ROAD_SUFFIXES = ("路", "街", "大道", "巷", "弄", "橋")
+
+
+def normalize_query(query: str) -> str:
+    text = unicodedata.normalize("NFKC", query or "")
+    text = re.sub(r"\s+", "", text)
+    return text.replace("臺", "台")
+
+
+def _first_match(text: str, candidates: dict[str, str], skip_road_names: bool = False) -> str | None:
+    """Return the region whose keyword occurs earliest in text (longest keyword wins ties)."""
+    best: tuple[int, int, str] | None = None
+    for keyword, region_name in candidates.items():
+        start = text.find(keyword)
+        while start != -1:
+            end = start + len(keyword)
+            if not (skip_road_names and text.startswith(ROAD_SUFFIXES, end)):
+                key = (start, -len(keyword), region_name)
+                if best is None or key < best:
+                    best = key
+                break
+            start = text.find(keyword, start + 1)
+    return best[2] if best else None
+
+
 def resolve_address(query: str, df: pd.DataFrame) -> AddressMatch | None:
     cleaned = query.strip()
-    if not cleaned:
+    text = normalize_query(query)
+    if not text:
         return None
 
     region_names = df["region_name"].tolist()
+    districts = {name.removeprefix(CITY_PREFIX): name for name in region_names}
 
-    for region_name in region_names:
-        district = region_name.replace("台中市", "")
-        if region_name in cleaned or district in cleaned:
-            return AddressMatch(cleaned, region_name, "高", "行政區關鍵字")
+    full_names = {**{name: name for name in region_names}, **districts}
+    region_name = _first_match(text, full_names)
+    if region_name:
+        return AddressMatch(cleaned, region_name, "高", "行政區關鍵字")
 
-    for alias, region_name in ADDRESS_ALIASES.items():
+    for alias, alias_region in ADDRESS_ALIASES.items():
         # Skip aliases whose region is missing from the data, so callers never get an unknown region.
-        if alias in cleaned and region_name in region_names:
-            return AddressMatch(cleaned, region_name, "中", f"地標別名：{alias}")
+        if alias in text and alias_region in region_names:
+            return AddressMatch(cleaned, alias_region, "中", f"地標別名：{alias}")
+
+    # Single-character short names (中、東、南、西、北) are too ambiguous to match.
+    short_names = {
+        district.removesuffix("區"): name
+        for district, name in districts.items()
+        if len(district.removesuffix("區")) >= 2
+    }
+    region_name = _first_match(text, short_names, skip_road_names=True)
+    if region_name:
+        return AddressMatch(cleaned, region_name, "中", "行政區簡稱")
 
     return None
 
