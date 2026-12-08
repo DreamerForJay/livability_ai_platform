@@ -1,0 +1,251 @@
+"""Download open data and keep the Taichung rows in data/raw/ (F-01 step 1).
+
+Usage: python -m src.data_pipeline.fetch [--only NAME ...]
+Needs network access and ``pyshp`` (see requirements-pipeline.txt).
+"""
+from __future__ import annotations
+
+import argparse
+import io
+import json
+import zipfile
+from datetime import datetime, timezone
+from pathlib import Path
+
+import httpx
+import pandas as pd
+
+from src.data_pipeline.common import CITY, RAW_DIR, match_district, normalize_text, polygon_area_centroid
+
+DATA_GOV_API = "https://data.gov.tw/api/v2/rest/dataset/{}"
+TIMEOUT = httpx.Timeout(300.0, connect=60.0)
+
+POPULATION_PERIOD = "11511"  # ROC year 115, month 11 (2026-11)
+ACCIDENT_YEAR = "115"  # 2026
+
+SOURCES: dict[str, dict[str, str]] = {
+    "districts": {
+        "title": "鄉鎮市區界線(TWD97經緯度)",
+        "publisher": "內政部國土測繪中心",
+        "dataset": "https://data.gov.tw/dataset/7441",
+        "file": "districts.csv",
+    },
+    "population": {
+        "title": "村里戶數、單一年齡人口（新增區域代碼），API 代碼 ODRP014",
+        "publisher": "內政部戶政司",
+        "dataset": "https://data.gov.tw/dataset/77132",
+        "url": f"https://www.ris.gov.tw/rs-opendata/api/v1/datastore/ODRP014/{POPULATION_PERIOD}",
+        "period": "2026-11（民國 115 年 11 月）",
+        "file": "population.csv",
+    },
+    "stores": {
+        "title": "全國5大超商資料集",
+        "publisher": "經濟部商業發展署",
+        "dataset": "https://data.gov.tw/dataset/32086",
+        "url": "https://data.gcis.nat.gov.tw/od/file?oid=C054F05C-0A6B-428C-B388-288BDB0618E4",
+        "file": "convenience_stores.csv",
+    },
+    "medical": {
+        "title": "健保特約醫療院所名冊",
+        "publisher": "衛生福利部中央健康保險署",
+        "dataset": "https://data.gov.tw/dataset/168341",
+        "url": "https://info.nhi.gov.tw/api/iode0000s01/Dataset?rId=A21030000I-D2100G-001",
+        "file": "medical_institutions.csv",
+    },
+    "debris": {
+        "title": "113年度1736條土石流潛勢溪流圖",
+        "publisher": "農業部農村發展及水土保持署",
+        "dataset": "https://data.gov.tw/dataset/167440",
+        "url": "https://data.moa.gov.tw/OpenData/GetOpenDataFile.aspx?id=I88&FileType=SHP&RID=32743",
+        "file": "debris_flow_streams.csv",
+    },
+    "accidents": {
+        "title": "即時交通事故資料（A1類、A2類）",
+        "publisher": "內政部警政署",
+        "dataset": "https://data.gov.tw/dataset/12818 ; https://data.gov.tw/dataset/13139",
+        "period": "2026 年（民國 115 年）已公布月份",
+        "file": "traffic_accidents.csv.gz",
+    },
+}
+
+
+def _client() -> httpx.Client:
+    return httpx.Client(timeout=TIMEOUT, follow_redirects=True, headers={"User-Agent": "livability-ai-platform-pipeline"})
+
+
+def _get(url: str) -> bytes:
+    with _client() as client:
+        response = client.get(url)
+        response.raise_for_status()
+        return response.content
+
+
+def _resources(dataset_id: int) -> list[dict]:
+    payload = json.loads(_get(DATA_GOV_API.format(dataset_id)))
+    return payload["result"]["distribution"]
+
+
+def _write_csv(df: pd.DataFrame, name: str) -> Path:
+    path = RAW_DIR / name
+    df.to_csv(path, index=False, lineterminator="\n")
+    return path
+
+
+def district_names() -> list[str]:
+    path = RAW_DIR / SOURCES["districts"]["file"]
+    if not path.exists():
+        raise SystemExit("Run `--only districts` first: data/raw/districts.csv is missing.")
+    return pd.read_csv(path, dtype=str)["district"].tolist()
+
+
+def fetch_districts(meta: dict) -> pd.DataFrame:
+    import shapefile  # pyshp; pipeline-only dependency
+
+    resource = _resources(7441)[0]
+    url = resource["resourceDownloadUrl"]
+    archive = zipfile.ZipFile(io.BytesIO(_get(url)))
+    stem = next(n[:-4] for n in archive.namelist() if n.upper().startswith("TOWN_MOI") and n.endswith(".shp"))
+    reader = shapefile.Reader(
+        shp=io.BytesIO(archive.read(stem + ".shp")),
+        shx=io.BytesIO(archive.read(stem + ".shx")),
+        dbf=io.BytesIO(archive.read(stem + ".dbf")),
+        encoding="utf-8",
+    )
+    rows = []
+    for shape_record in reader.iterShapeRecords():
+        record = shape_record.record
+        if record["COUNTYNAME"] != CITY:
+            continue
+        points = shape_record.shape.points
+        parts = list(shape_record.shape.parts) + [len(points)]
+        rings = [points[a:b] for a, b in zip(parts, parts[1:])]
+        area, lon, lat = polygon_area_centroid(rings)
+        rows.append(
+            {
+                "town_code": record["TOWNCODE"],
+                "district": record["TOWNNAME"],
+                "district_en": record["TOWNENG"],
+                "area_km2": round(area, 3),
+                "centroid_lat": round(lat, 5),
+                "centroid_lon": round(lon, 5),
+            }
+        )
+    meta.update(url=url, version=stem)
+    return pd.DataFrame(rows).sort_values("town_code")
+
+
+def fetch_population(meta: dict) -> pd.DataFrame:
+    base = SOURCES["population"]["url"]
+    frames, page, total = [], 1, 1
+    while page <= total:
+        payload = json.loads(_get(f"{base}?page={page}"))
+        total = int(payload["totalPage"])
+        frames.append(pd.DataFrame(payload["responseData"]))
+        page += 1
+    df = pd.concat(frames)
+    df = df[df["site_id"].str.startswith(CITY)]
+    df = df.assign(district=df["site_id"].str[len(CITY):])
+    return df[["statistic_yyymm", "district_code", "district", "village", "household_no", "people_total"]]
+
+
+def fetch_stores(meta: dict) -> pd.DataFrame:
+    df = pd.read_csv(io.BytesIO(_get(SOURCES["stores"]["url"])), dtype=str, encoding="utf-8-sig")
+    names = district_names()
+    df = df.assign(district=df["分公司地址"].map(lambda a: match_district(a, names)))
+    # 01 = 核准設立 (operating); 03/06 = 廢止 etc.
+    df = df[df["district"].notna() & (df["分公司狀態"] == "01")]
+    return df[["公司名稱", "分公司統一編號", "分公司名稱", "分公司地址", "district"]].sort_values("分公司統一編號")
+
+
+def fetch_medical(meta: dict) -> pd.DataFrame:
+    df = pd.read_csv(io.BytesIO(_get(SOURCES["medical"]["url"])), dtype=str, encoding="utf-8-sig")
+    names = district_names()
+    df = df.assign(district=df["機構地址"].map(lambda a: match_district(a, names)))
+    df = df[df["district"].notna()]
+    columns = ["醫事機構代碼", "醫事機構名稱", "權屬別名稱", "特約類別", "醫事機構種類", "機構地址", "終止合約或歇業日期", "district"]
+    return df[columns].sort_values("醫事機構代碼")
+
+
+def fetch_debris(meta: dict) -> pd.DataFrame:
+    import shapefile
+
+    archive = zipfile.ZipFile(io.BytesIO(_get(SOURCES["debris"]["url"])))
+    stem = next(n[:-4] for n in archive.namelist() if n.endswith(".shp"))
+    reader = shapefile.Reader(
+        shp=io.BytesIO(archive.read(stem + ".shp")),
+        shx=io.BytesIO(archive.read(stem + ".shx")),
+        dbf=io.BytesIO(archive.read(stem + ".dbf")),
+        encoding="utf-8",
+    )
+    rows = [
+        {"debris_no": r["Debrisno"], "district": r["Town01"], "village": r["Vill01"], "risk": r["Risk"], "households": r["TRes_Class"]}
+        for r in reader.records()
+        if normalize_text(r["County01"]) == CITY
+    ]
+    meta.update(version=stem)
+    return pd.DataFrame(rows).sort_values("debris_no")
+
+
+ACCIDENT_COLUMNS = ["發生日期", "發生時間", "事故類別名稱", "發生地點", "當事者順位", "經度", "緯度"]
+
+
+def _accident_rows(csv_bytes: bytes, names: list[str]) -> pd.DataFrame:
+    df = pd.read_csv(io.BytesIO(csv_bytes), dtype=str, encoding="utf-8-sig", usecols=ACCIDENT_COLUMNS)
+    df = df[(df["當事者順位"] == "1") & df["發生地點"].str.contains("中市", na=False)]  # one row per accident
+    df = df.assign(district=df["發生地點"].map(lambda a: match_district(a, names)))
+    return df[df["district"].notna()].drop(columns="當事者順位")
+
+
+def fetch_accidents(meta: dict) -> pd.DataFrame:
+    names = district_names()
+    frames, files = [], []
+    for resource in _resources(12818):  # A1, current year, one CSV
+        if resource["resourceFormat"].upper() == "CSV":
+            frames.append(_accident_rows(_get(resource["resourceDownloadUrl"]), names))
+            files.append(resource["resourceDescription"])
+    a2 = sorted(
+        (r for r in _resources(13139) if r["resourceDescription"].startswith(f"{ACCIDENT_YEAR}_NPA_TMA2_")),
+        key=lambda r: r["resourceDescription"],
+    )
+    for resource in a2:
+        archive = zipfile.ZipFile(io.BytesIO(_get(resource["resourceDownloadUrl"])))
+        name = next(n for n in archive.namelist() if n.startswith("NPA_TMA2"))
+        frames.append(_accident_rows(archive.read(name), names))
+        files.append(resource["resourceDescription"])
+        print(f"  {resource['resourceDescription']}: {len(frames[-1])} rows")
+    df = pd.concat(frames)
+    df = df[df["發生日期"].str.startswith(str(int(ACCIDENT_YEAR) + 1911))]
+    meta.update(files=files, date_range=f"{df['發生日期'].min()}-{df['發生日期'].max()}")
+    return df.sort_values(["發生日期", "發生時間", "發生地點"])
+
+
+FETCHERS = {
+    "districts": fetch_districts,
+    "population": fetch_population,
+    "stores": fetch_stores,
+    "medical": fetch_medical,
+    "debris": fetch_debris,
+    "accidents": fetch_accidents,
+}
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--only", nargs="+", choices=list(FETCHERS), help="fetch only these sources")
+    args = parser.parse_args(argv)
+    RAW_DIR.mkdir(parents=True, exist_ok=True)
+    sources_path = RAW_DIR / "sources.json"
+    sources = json.loads(sources_path.read_text(encoding="utf-8")) if sources_path.exists() else {}
+    for name in args.only or list(FETCHERS):
+        print(f"fetching {name} ...")
+        meta = {k: v for k, v in SOURCES[name].items()}
+        df = FETCHERS[name](meta)
+        _write_csv(df, SOURCES[name]["file"])
+        meta.update(rows=len(df), retrieved_at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+        sources[name] = meta
+        print(f"  {SOURCES[name]['file']}: {len(df)} rows")
+    sources_path.write_text(json.dumps(sources, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+
+
+if __name__ == "__main__":
+    main()

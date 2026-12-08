@@ -12,6 +12,7 @@
 | `docs/03_成果說明.md` | 競賽交件用的成果說明與截圖。截圖在 `docs/images/`。 |
 | `docs/04_規格書.md` | 專案規格書：需求、架構、評分邏輯、開發里程碑、交件注意事項。 |
 | `docs/05_測試說明.md` | 測試範圍、本地執行方式、GitHub Actions 流程。 |
+| `docs/06_資料來源與計算方式.md` | 開放資料 pipeline 的來源、處理步驟與各指標計分方法。 |
 
 ## 根目錄的文件
 
@@ -34,6 +35,11 @@ python -m uvicorn src.api.app:app --reload
 # 重新產生 docs/images/ 的截圖（Streamlit 需先啟動；需要 playwright、httpx 與本機 Google Chrome）
 pip install playwright httpx
 python scripts/capture_screenshots.py
+
+# 重新產生開放資料（F-01，見 docs/06_資料來源與計算方式.md）
+pip install -r requirements-pipeline.txt
+python -m src.data_pipeline.fetch
+python -m src.data_pipeline.build
 
 # 測試（pytest 不在 requirements.txt，需另外安裝，見 D-03）
 pip install -r requirements.txt pytest

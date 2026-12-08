@@ -1,0 +1,91 @@
+{
+  "sources": {
+    "districts": {
+      "title": "鄉鎮市區界線(TWD97經緯度)",
+      "publisher": "內政部國土測繪中心",
+      "dataset": "https://data.gov.tw/dataset/7441",
+      "file": "districts.csv",
+      "url": "https://www.tgos.tw/tgos/VirtualDir/Product/3fe61d4a-ca23-4f45-8aca-4a536f40f290/鄉(鎮、市、區)界線1140318.zip",
+      "version": "TOWN_MOI_1140318",
+      "rows": 29,
+      "retrieved_at": "2026-12-08T17:42:45Z"
+    },
+    "population": {
+      "title": "村里戶數、單一年齡人口（新增區域代碼），API 代碼 ODRP014",
+      "publisher": "內政部戶政司",
+      "dataset": "https://data.gov.tw/dataset/77132",
+      "url": "https://www.ris.gov.tw/rs-opendata/api/v1/datastore/ODRP014/11511",
+      "period": "2026-11（民國 115 年 11 月）",
+      "file": "population.csv",
+      "rows": 625,
+      "retrieved_at": "2026-12-08T17:45:55Z"
+    },
+    "stores": {
+      "title": "全國5大超商資料集",
+      "publisher": "經濟部商業發展署",
+      "dataset": "https://data.gov.tw/dataset/32086",
+      "url": "https://data.gcis.nat.gov.tw/od/file?oid=C054F05C-0A6B-428C-B388-288BDB0618E4",
+      "file": "convenience_stores.csv",
+      "rows": 1772,
+      "retrieved_at": "2026-12-08T17:43:00Z"
+    },
+    "medical": {
+      "title": "健保特約醫療院所名冊",
+      "publisher": "衛生福利部中央健康保險署",
+      "dataset": "https://data.gov.tw/dataset/168341",
+      "url": "https://info.nhi.gov.tw/api/iode0000s01/Dataset?rId=A21030000I-D2100G-001",
+      "file": "medical_institutions.csv",
+      "rows": 5412,
+      "retrieved_at": "2026-12-08T17:43:04Z"
+    },
+    "debris": {
+      "title": "113年度1736條土石流潛勢溪流圖",
+      "publisher": "農業部農村發展及水土保持署",
+      "dataset": "https://data.gov.tw/dataset/167440",
+      "url": "https://data.moa.gov.tw/OpenData/GetOpenDataFile.aspx?id=I88&FileType=SHP&RID=32743",
+      "file": "debris_flow_streams.csv",
+      "version": "debrisstream1736_20240611_twd97_UTF8",
+      "rows": 110,
+      "retrieved_at": "2026-12-08T17:43:05Z"
+    },
+    "accidents": {
+      "title": "即時交通事故資料（A1類、A2類）",
+      "publisher": "內政部警政署",
+      "dataset": "https://data.gov.tw/dataset/12818 ; https://data.gov.tw/dataset/13139",
+      "period": "2026 年（民國 115 年）已公布月份",
+      "file": "traffic_accidents.csv.gz",
+      "files": [
+        "即時交通事故通報資料(A1類)",
+        "115_NPA_TMA2_01.zip",
+        "115_NPA_TMA2_02.zip",
+        "115_NPA_TMA2_03.zip",
+        "115_NPA_TMA2_04.zip",
+        "115_NPA_TMA2_05.zip",
+        "115_NPA_TMA2_06.zip",
+        "115_NPA_TMA2_07.zip",
+        "115_NPA_TMA2_08.zip",
+        "115_NPA_TMA2_09.zip",
+        "115_NPA_TMA2_10.zip",
+        "115_NPA_TMA2_11.zip"
+      ],
+      "date_range": "20260101-20261128",
+      "rows": 59834,
+      "retrieved_at": "2026-12-08T17:43:30Z"
+    }
+  },
+  "periods": {
+    "medical_as_of": "20261208",
+    "accidents": "2026-01-01～2026-11-28（332 天）"
+  },
+  "methods": {
+    "facility_score": "每平方公里的五大超商（含全聯）門市數，取 log(1+x) 後以 29 區做 min-max 轉為 0–100。",
+    "public_service_score": "每萬人的健保特約醫院與診所數，以 29 區做 min-max 轉為 0–100。",
+    "risk_score": "兩項各占一半：土石流潛勢溪流條數取 log(1+x) 後 min-max；每千人年化交通事故件數（A1＋A2）min-max。分數越高風險越高。",
+    "air_quality_score": "尚未計算（需要環境部 API 金鑰）。",
+    "transport_score": "尚未計算（需要 TDX API 金鑰）。"
+  },
+  "missing_scores": [
+    "air_quality_score",
+    "transport_score"
+  ]
+}
