@@ -481,7 +481,9 @@ def render_sidebar() -> dict[str, float]:
 
     st.sidebar.caption(f"權重總和：{total:.2f}")
     st.sidebar.progress(normalized_total)
-    if abs(total - 1.0) > 0.001:
+    if total <= 0:
+        st.sidebar.warning("所有權重都是 0，目前改用「均衡模式」的預設權重計算。")
+    elif abs(total - 1.0) > 0.001:
         st.sidebar.warning("目前權重總和不等於 1，分數會依相對比例計算。")
 
     return {

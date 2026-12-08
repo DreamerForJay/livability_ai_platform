@@ -63,6 +63,17 @@ def test_charts_use_chinese_labels(app):
     assert not [text for text in texts if RAW_COLUMN.search(text.replace("%{", "{"))]
 
 
+def test_sidebar_warns_when_all_weights_are_zero():
+    at = AppTest.from_file("app.py", default_timeout=60).run()
+    for slider in at.sidebar.slider:
+        slider.set_value(0.0)
+    at.run()
+    assert not at.exception
+    warnings = [warning.value for warning in at.sidebar.warning]
+    assert any("所有權重都是 0" in warning for warning in warnings)
+    assert not [warning for warning in warnings if "不等於 1" in warning]
+
+
 def test_sidebar_weight_total_is_chinese(app):
     captions = [caption.value for caption in app.sidebar.caption]
     assert any(caption.startswith("權重總和") for caption in captions)

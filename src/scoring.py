@@ -12,6 +12,12 @@ def normalize_weights(weights: dict[str, float]) -> dict[str, float]:
     return {key: value / total for key, value in weights.items()}
 
 
+def effective_weights(weights: dict[str, float] | None) -> dict[str, float]:
+    """Weights actually used for scoring: normalized to sum 1, or the defaults when all are 0 (B-02)."""
+    selected = normalize_weights(weights or DEFAULT_WEIGHTS.copy())
+    return {key: round(value, 6) for key, value in selected.items()}
+
+
 def calculate_livability_score(
     df: pd.DataFrame,
     weights: dict[str, float] | None = None,

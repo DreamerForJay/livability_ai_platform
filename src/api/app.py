@@ -4,6 +4,7 @@ from fastapi import FastAPI, HTTPException
 
 from src.config import API_DOCS_ENABLED
 from src.config import DEFAULT_WEIGHTS
+from src.scoring import effective_weights
 from src.services import get_region, list_regions, metadata, resolve_query
 from src.summary import answer_question
 from src.api.schemas import (
@@ -45,13 +46,14 @@ def get_metadata() -> dict[str, object]:
 @app.get("/regions", response_model=RankingResponse)
 def regions() -> RankingResponse:
     weights = DEFAULT_WEIGHTS.copy()
-    return RankingResponse(items=[RegionResponse(**item) for item in list_regions(weights)], weights=weights)
+    return RankingResponse(items=[RegionResponse(**item) for item in list_regions(weights)], weights=effective_weights(weights))
 
 
 @app.post("/score", response_model=RankingResponse)
 def score(payload: WeightsPayload) -> RankingResponse:
     weights = weights_to_dict(payload)
-    return RankingResponse(items=[RegionResponse(**item) for item in list_regions(weights)], weights=weights)
+    # Report the weights used for scoring (normalized; defaults when all are 0), not the raw input (B-02).
+    return RankingResponse(items=[RegionResponse(**item) for item in list_regions(weights)], weights=effective_weights(weights))
 
 
 @app.get("/regions/{identifier}", response_model=RegionResponse)

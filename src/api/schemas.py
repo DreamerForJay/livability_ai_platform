@@ -48,7 +48,7 @@ class ResolveResponse(BaseModel):
 
 class RankingResponse(BaseModel):
     items: list[RegionResponse]
-    weights: dict[str, float]
+    weights: dict[str, float] = Field(description="實際用來計分的權重：正規化為總和 1；全部為 0 時改用預設權重。")
 
 
 class AskResponse(BaseModel):

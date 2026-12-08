@@ -71,6 +71,26 @@ def test_score_uses_custom_weights(client):
     assert payload["weights"] == weights
 
 
+def test_score_all_zero_weights_reports_default_weights_used(client):
+    zero = {key: 0.0 for key in DEFAULT_WEIGHTS}
+    response = client.post("/score", json=zero)
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["weights"] == pytest.approx(DEFAULT_WEIGHTS)
+    default = client.get("/regions").json()
+    assert names(payload) == names(default)
+    assert [item["livability_score"] for item in payload["items"]] == [
+        item["livability_score"] for item in default["items"]
+    ]
+
+
+def test_score_reports_normalized_weights(client):
+    doubled = {key: value * 2 for key, value in DEFAULT_WEIGHTS.items()}
+    payload = client.post("/score", json=doubled).json()
+    assert payload["weights"] == pytest.approx(DEFAULT_WEIGHTS)
+    assert sum(payload["weights"].values()) == pytest.approx(1.0)
+
+
 def test_score_rejects_negative_weight(client):
     response = client.post("/score", json={"air_quality_score": -1})
     assert response.status_code == 422
