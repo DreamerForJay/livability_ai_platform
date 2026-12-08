@@ -136,7 +136,7 @@ python -m uvicorn src.api.app:app --reload
 
 ## 九、如何安裝專案
 
-在專案目錄中執行：
+需要 Python 3.12（與 GitHub Actions、`.devcontainer/` 一致）。在專案目錄中執行：
 
 ```bash
 python -m venv .venv
