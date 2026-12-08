@@ -27,6 +27,15 @@ METRIC_LABELS = {
     "livability_score": "綜合宜居分數",
 }
 
+# Chinese labels for every column a user can see in tables, chart axes, legends and hovers.
+COLUMN_LABELS = {
+    **METRIC_LABELS,
+    "region_name": "區域",
+    "population": "人口",
+    "metric": "指標",
+    "score": "分數",
+}
+
 
 def inject_styles() -> None:
     st.markdown(
@@ -443,7 +452,7 @@ def render_sidebar() -> dict[str, float]:
     total = air + facility + transport + public_service + risk
     normalized_total = min(total, 1.0)
 
-    st.sidebar.caption(f"Total weight: {total:.2f}")
+    st.sidebar.caption(f"權重總和：{total:.2f}")
     st.sidebar.progress(normalized_total)
     if abs(total - 1.0) > 0.001:
         st.sidebar.warning("目前權重總和不等於 1，分數會依相對比例計算。")
@@ -617,6 +626,7 @@ def render_map(df: pd.DataFrame, focus_region: str | None = None) -> None:
             "longitude": False,
             "focus": False,
         },
+        labels=COLUMN_LABELS,
         color_continuous_scale="Tealgrn",
         zoom=10,
         height=520,
@@ -733,7 +743,7 @@ def render_rankings(ranked_df: pd.DataFrame) -> None:
             "public_service_score",
             "risk_score",
         ]
-    ].rename(columns=METRIC_LABELS)
+    ].rename(columns=COLUMN_LABELS)
     st.dataframe(display_df, width="stretch", hide_index=True)
 
 
@@ -796,6 +806,7 @@ def render_compare(ranked_df: pd.DataFrame) -> None:
         theta="metric",
         color="region_name",
         line_close=True,
+        labels=COLUMN_LABELS,
         color_discrete_sequence=["#1d4e89", "#2a9d8f", "#e76f51"],
     )
     fig.update_layout(height=430, margin=dict(l=20, r=20, t=20, b=20))

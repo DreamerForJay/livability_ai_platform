@@ -1,3 +1,4 @@
+import json
 import re
 
 import pytest
@@ -34,3 +35,35 @@ def test_cards_are_containers_with_content(app, key):
     matches = [node for block_id, node in blocks.items() if block_id.endswith(f"-{key}")]
     assert len(matches) == 1
     assert matches[0].children, f"{key} container is empty"
+
+
+RAW_COLUMN = re.compile(r"\b(region_name|population|metric|score|[a-z]+(?:_[a-z]+)*_score)\b")
+
+
+def test_ranking_table_uses_chinese_headers(app):
+    columns = list(app.dataframe[0].value.columns)
+    assert columns[0] == "區域"
+    assert not [c for c in columns if RAW_COLUMN.search(c)]
+
+
+def _chart_texts(spec):
+    layout = spec["layout"]
+    yield layout.get("coloraxis", {}).get("colorbar", {}).get("title", {}).get("text") or ""
+    yield layout.get("legend", {}).get("title", {}).get("text") or ""
+    for trace in spec["data"]:
+        yield trace.get("hovertemplate") or ""
+
+
+def test_charts_use_chinese_labels(app):
+    charts = [json.loads(chart.proto.spec) for chart in app.get("plotly_chart")]
+    assert charts
+    texts = [text for spec in charts for text in _chart_texts(spec)]
+    assert "綜合宜居分數" in texts  # map colour bar
+    assert "區域" in texts  # radar chart legend
+    assert not [text for text in texts if RAW_COLUMN.search(text.replace("%{", "{"))]
+
+
+def test_sidebar_weight_total_is_chinese(app):
+    captions = [caption.value for caption in app.sidebar.caption]
+    assert any(caption.startswith("權重總和") for caption in captions)
+    assert not [caption for caption in captions if "Total weight" in caption]
