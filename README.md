@@ -234,12 +234,23 @@ pip install -r requirements.txt
 
 ```text
 .
+├─ AGENTS.md
+├─ README.md
 ├─ app.py
 ├─ api.py
-├─ TESTING.md
 ├─ requirements.txt
-├─ README.md
-├─ SPEC-KIT.md
+├─ .devcontainer/
+│  └─ devcontainer.json
+├─ docs/
+│  ├─ README.md
+│  ├─ 01_改善計畫.md
+│  ├─ 02_交接紀錄.md
+│  ├─ 03_成果說明.md
+│  ├─ 04_規格書.md
+│  ├─ 05_測試說明.md
+│  └─ images/
+├─ scripts/
+│  └─ capture_screenshots.py
 ├─ .github/
 │  └─ workflows/
 │     └─ ci.yml
@@ -271,7 +282,7 @@ pip install -r requirements.txt
 
 本專案已提供：
 
-- 本地測試文件：`TESTING.md`
+- 本地測試文件：`docs/05_測試說明.md`
 - GitHub Actions 自動化測試：`.github/workflows/ci.yml`
 
 本地執行：
