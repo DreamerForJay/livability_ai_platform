@@ -6,8 +6,9 @@
     "file": "districts.csv",
     "url": "https://www.tgos.tw/tgos/VirtualDir/Product/3fe61d4a-ca23-4f45-8aca-4a536f40f290/鄉(鎮、市、區)界線1140318.zip",
     "version": "TOWN_MOI_1140318",
+    "geojson": "districts.geojson",
     "rows": 29,
-    "retrieved_at": "2026-12-08T17:42:45Z"
+    "retrieved_at": "2026-12-08T17:57:01Z"
   },
   "population": {
     "title": "村里戶數、單一年齡人口（新增區域代碼），API 代碼 ODRP014",
@@ -70,5 +71,30 @@
     "date_range": "20260101-20261128",
     "rows": 59834,
     "retrieved_at": "2026-12-08T17:43:30Z"
+  },
+  "air": {
+    "title": "空氣品質監測小時值（一般污染物，每日更新）aqx_p_15；測站基本資料 aqx_p_07",
+    "publisher": "環境部",
+    "dataset": "https://data.gov.tw/dataset/35131",
+    "period": "2025-12-01～2026-11-30",
+    "file": "air_pm25_hourly.csv.gz",
+    "stations_file": "air_stations.csv",
+    "stations": 14,
+    "rows": 5084,
+    "retrieved_at": "2026-12-08T17:57:08Z"
+  },
+  "transit": {
+    "title": "公車站位（臺中市）、臺鐵車站、臺中捷運車站、高鐵車站",
+    "publisher": "交通部 TDX 運輸資料流通服務",
+    "dataset": "https://tdx.transportdata.tw/",
+    "file": "transit_stations.csv",
+    "counts": {
+      "bus": 6783,
+      "tra": 31,
+      "tmrt": 18,
+      "thsr": 1
+    },
+    "rows": 6833,
+    "retrieved_at": "2026-12-08T17:57:09Z"
   }
 }

@@ -25,7 +25,25 @@ def calculate_livability_score(
         + scored["public_service_score"] * selected["public_service_score"]
         + (100 - scored["risk_score"]) * selected["risk_score"]
     ).round(2)
-    return scored.sort_values("livability_score", ascending=False).reset_index(drop=True)
+    scored = scored.sort_values("livability_score", ascending=False).reset_index(drop=True)
+    return add_relative_position(scored)
+
+
+INDICATOR_COLUMNS = ["air_quality_score", "facility_score", "transport_score", "public_service_score", "risk_score"]
+
+
+def add_relative_position(scored: pd.DataFrame) -> pd.DataFrame:
+    """Add rank (1 = best) and percentile columns (0-1, 1 = highest value) among the given regions.
+
+    Scores are relative positions among Taichung's districts, so summary labels use these
+    percentiles instead of fixed score thresholds (F-01).
+    """
+    scored = scored.copy()
+    scored["rank"] = scored["livability_score"].rank(ascending=False, method="min").astype(int)
+    scored["livability_percentile"] = scored["livability_score"].rank(pct=True)
+    for column in INDICATOR_COLUMNS:
+        scored[f"{column.removesuffix('_score')}_percentile"] = scored[column].rank(pct=True)
+    return scored
 
 
 def build_breakdown(row: pd.Series, weights: dict[str, float]) -> dict[str, float]:

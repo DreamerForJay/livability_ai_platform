@@ -65,41 +65,59 @@ def test_compare_regions_empty():
 
 
 @pytest.mark.parametrize(
-    ("score", "level"),
-    [(85, "非常適合"), (84.99, "適合"), (78, "適合"), (70, "可考慮"), (69.99, "需審慎評估")],
+    ("percentile", "level"),
+    [(1.0, "非常適合"), (0.81, "非常適合"), (0.8, "適合"), (0.51, "適合"), (0.5, "可考慮"), (0.21, "可考慮"), (0.2, "需審慎評估")],
 )
-def test_classify_level_boundaries(score, level):
-    assert classify_level(score) == level
+def test_classify_level_boundaries(percentile, level):
+    assert classify_level(percentile) == level
 
 
-def _row(**overrides):
-    base = {"air_quality_score": 70, "facility_score": 70, "transport_score": 70,
-            "public_service_score": 70, "risk_score": 35}
-    return pd.Series(base | overrides)
+def test_levels_split_29_regions_by_rank():
+    df = pd.DataFrame(
+        [
+            {"region_name": f"R{i}", "air_quality_score": i, "facility_score": i, "transport_score": i,
+             "public_service_score": i, "risk_score": 50}
+            for i in range(29)
+        ]
+    )
+    ranked = calculate_livability_score(df)
+    counts = ranked["livability_percentile"].map(classify_level).value_counts().to_dict()
+    assert counts == {"非常適合": 6, "適合": 9, "可考慮": 9, "需審慎評估": 5}
 
 
-def test_persona_recommendations_all_match():
-    row = _row(air_quality_score=85, facility_score=90, transport_score=90, public_service_score=90, risk_score=20)
-    assert persona_recommendations(row) == [
+@pytest.fixture
+def three():
+    """A is best at everything with the lowest risk, C is worst with the highest risk."""
+    df = pd.DataFrame(
+        [
+            {"region_name": name, "air_quality_score": v, "facility_score": v, "transport_score": v,
+             "public_service_score": v, "risk_score": risk}
+            for name, v, risk in (("A區", 90, 10), ("B區", 70, 30), ("C區", 50, 50))
+        ]
+    )
+    return calculate_livability_score(df).set_index("region_name", drop=False)
+
+
+def test_persona_recommendations_relative(three):
+    assert persona_recommendations(three.loc["A區"]) == [
         "適合學生租屋與通勤族",
         "適合家庭居住與親子生活",
         "適合小型商業設點",
         "適合長期居住規劃",
     ]
+    assert persona_recommendations(three.loc["B區"]) == ["較適合作為過渡型或條件型選址"]
+    assert persona_recommendations(three.loc["C區"]) == ["較適合作為過渡型或條件型選址"]
 
 
-def test_persona_recommendations_fallback():
-    assert persona_recommendations(_row()) == ["較適合作為過渡型或條件型選址"]
+def test_score_badges_relative(three):
+    assert score_badges(three.loc["A區"]) == ["高機能", "高交通便利", "公共資源完整", "低風險"]
+    assert score_badges(three.loc["B區"]) == []
+    assert score_badges(three.loc["C區"]) == ["需注意風險"]
 
 
-@pytest.mark.parametrize(
-    ("overrides", "expected"),
-    [
-        ({"facility_score": 85, "transport_score": 85, "public_service_score": 85, "risk_score": 30},
-         ["高機能", "高交通便利", "公共資源完整", "低風險"]),
-        ({"risk_score": 40}, ["需注意風險"]),
-        ({}, []),
-    ],
-)
-def test_score_badges(overrides, expected):
-    assert score_badges(_row(**overrides)) == expected
+def test_region_summary_mentions_rank_and_level(three):
+    text = generate_region_summary(three.loc["A區"])
+    assert "排名第 1" in text and "「非常適合」" in text and "生活機能完整" in text
+    text = generate_region_summary(three.loc["C區"])
+    # with 3 regions the last one sits at percentile 1/3, which is above the bottom-20% cut
+    assert "排名第 3" in text and "「可考慮」" in text and "風險暴露偏高" in text

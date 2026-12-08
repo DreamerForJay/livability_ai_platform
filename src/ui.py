@@ -499,7 +499,7 @@ def render_hero() -> None:
         <div class="hero">
             <div class="hero-meta">
                 <span class="hero-kicker">AI 決策儀表板</span>
-                <span class="hero-kicker">台中市示範資料</span>
+                <span class="hero-kicker">台中市 29 區開放資料</span>
             </div>
             <h1>臺灣宜居地智慧分析平台</h1>
             <p>
@@ -585,7 +585,7 @@ def render_metrics(ranked_df: pd.DataFrame) -> None:
         """,
         unsafe_allow_html=True,
     )
-    st.caption(f"目前平均綜合分數為 {avg_score}，此頁以台中市示範資料呈現分析流程。")
+    st.caption(f"目前 29 區平均綜合分數為 {avg_score}。分數為台中市各區之間的相對比較。")
 
 
 def render_section_nav() -> None:
@@ -848,12 +848,14 @@ def render_compare(ranked_df: pd.DataFrame) -> None:
 def render_export(ranked_df: pd.DataFrame) -> None:
     st.markdown('<div class="section-title">匯出與可信度說明</div>', unsafe_allow_html=True)
     st.markdown(
-        '<div class="card"><div class="panel-title">資料聲明</div><div class="panel-copy">目前使用的是示範資料，並非正式統計，之後將以正式公開資料取代。分析結果屬決策輔助，不作唯一依據。</div></div>',
+        '<div class="card"><div class="panel-title">資料聲明</div><div class="panel-copy">資料來自內政部、環境部、交通部 TDX、健保署、經濟部、警政署、農業部等政府開放資料（2025 年 12 月至 2026 年 11 月）。各項分數是台中市 29 區之間的相對比較，空氣品質由測站推估。分析結果屬決策輔助，不作唯一依據。</div></div>',
         unsafe_allow_html=True,
     )
     st.download_button(
         label="下載目前排序 CSV",
-        data=ranked_df.to_csv(index=False).encode("utf-8-sig"),
+        data=ranked_df.drop(columns=[c for c in ranked_df.columns if c.endswith("_percentile")])
+        .to_csv(index=False)
+        .encode("utf-8-sig"),
         file_name="livability_ranking.csv",
         mime="text/csv",
     )

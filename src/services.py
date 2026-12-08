@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import pandas as pd
 
-from src.config import DEFAULT_WEIGHTS
+import json
+
+from src.config import DATA_META_PATH, DEFAULT_WEIGHTS
 from src.data_loader import load_regions
 from src.resolver import resolve_address
 from src.scoring import calculate_livability_score, normalize_weights
@@ -65,17 +67,25 @@ def resolve_query(query: str, weights: dict[str, float] | None = None) -> dict[s
 
 
 def metadata() -> dict[str, object]:
+    meta = json.loads(DATA_META_PATH.read_text(encoding="utf-8")) if DATA_META_PATH.exists() else {}
+    sources = meta.get("sources", {})
     return {
         "city": "台中市",
-        "data_status": "demo",
+        "data_status": "open_data" if sources else "unknown",
         "current_sources": [
-            "示範資料集",
-            "本地規則式地址/地標對應",
+            {
+                "title": source.get("title"),
+                "publisher": source.get("publisher"),
+                "dataset": source.get("dataset"),
+                "period": source.get("period") or source.get("version"),
+                "retrieved_at": source.get("retrieved_at"),
+            }
+            for source in sources.values()
         ],
+        "periods": {key: value for key, value in meta.get("periods", {}).items() if isinstance(value, str)},
+        "methods": meta.get("methods", {}),
         "next_sources": [
-            "內政部 TGOS 或其他 geocoding 服務",
-            "環境部空氣品質資料",
-            "政府開放資料平台 POI / 公共設施資料",
-            "災害風險或潛勢資料",
+            "內政部 TGOS 或其他 geocoding 服務（F-03）",
+            "淹水潛勢、土壤液化潛勢等其他災害資料",
         ],
     }

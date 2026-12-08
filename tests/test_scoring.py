@@ -10,3 +10,11 @@ def test_calculate_livability_score_uses_reverse_risk(sample_regions):
     scored = calculate_livability_score(sample_regions)
     assert "livability_score" in scored.columns
     assert scored.iloc[0]["region_name"] == "A區"
+
+
+def test_calculate_livability_score_adds_rank_and_percentiles(sample_regions):
+    scored = calculate_livability_score(sample_regions)
+    assert scored["rank"].tolist() == [1, 2]
+    assert scored["livability_percentile"].tolist() == [1.0, 0.5]
+    # risk percentile follows the raw risk score: B has the higher risk
+    assert scored.set_index("region_name")["risk_percentile"].to_dict() == {"A區": 0.5, "B區": 1.0}

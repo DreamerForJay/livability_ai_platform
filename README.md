@@ -31,7 +31,7 @@
 
 系統整合多項評估指標，對各行政區進行標準化與加權計算，產生綜合宜居分數。
 
-目前示範指標包含：
+目前指標包含（各指標的資料來源與計算方式見 `docs/06_資料來源與計算方式.md`）：
 
 - 空氣品質
 - 生活機能
@@ -65,7 +65,8 @@
 
 本專案採模組化設計，便於後續擴充：
 
-- `data/`：示範資料與未來正式資料集
+- `data/`：`raw/` 為篩選後的開放資料原始檔，`processed/` 為計算後的各區分數
+- `src/data_pipeline/`：開放資料下載（`fetch`）與計分（`build`）
 - `src/data_loader.py`：資料載入與欄位轉換
 - `src/scoring.py`：宜居度評分公式與加權邏輯
 - `src/summary.py`：AI 摘要與問答邏輯
@@ -95,7 +96,7 @@
 - 專案規格書
 - 專案程式骨架
 - FastAPI 後端 API
-- 區域示範資料集
+- 台中市 29 區開放資料集（`F-01`）
 - 宜居度評分模組
 - AI 摘要與問答雛形
 - Streamlit 展示介面
@@ -156,7 +157,7 @@ pip install -r requirements.txt
 
 ## 十一、真實 geocoding 與開放資料接入指引
 
-目前專案已先建立可擴充骨架，但預設仍使用示範資料與本地地址映射。若要升級為正式版本，建議依下列順序進行：
+區域資料已改用政府開放資料（見下方第 2 點），地址解析仍使用本地地址映射。若要升級為正式版本，建議依下列順序進行：
 
 ### 1. 串接真實 geocoding
 
@@ -190,20 +191,7 @@ pip install -r requirements.txt
 
 ### 2. 串接正式開放資料
 
-建議優先資料類型：
-
-- 空氣品質資料
-- 公共設施與生活機能 POI
-- 交通節點資料
-- 行政區界資料
-- 災害風險或潛勢資料
-
-建議實作方式：
-
-1. 在 `data/raw/` 放原始資料
-2. 新增 `src/data_pipeline/` 做清理與欄位統一
-3. 輸出正式版 `data/processed/*.csv`
-4. 再由 `src/data_loader.py` 讀取正式資料
+已完成。`src/data_pipeline/` 下載政府開放資料、只保留台中市的部分存到 `data/raw/`，再計算 29 區的 5 項分數輸出到 `data/processed/regions.csv`，由 `src/data_loader.py` 讀取。來源、計算方式與重新產生資料的指令見 `docs/06_資料來源與計算方式.md`。空氣品質與交通需要環境部與 TDX 的 API 金鑰，放在專案根目錄的 `.env`。
 
 ### 3. API 與前端整合
 
@@ -248,6 +236,7 @@ pip install -r requirements.txt
 │  ├─ 03_成果說明.md
 │  ├─ 04_規格書.md
 │  ├─ 05_測試說明.md
+│  ├─ 06_資料來源與計算方式.md
 │  └─ images/
 ├─ scripts/
 │  └─ capture_screenshots.py
@@ -255,8 +244,11 @@ pip install -r requirements.txt
 │  └─ workflows/
 │     └─ ci.yml
 ├─ data/
+│  ├─ raw/
 │  └─ processed/
-│     └─ regions_demo.csv
+│     ├─ regions.csv
+│     ├─ regions_metrics.csv
+│     └─ regions_meta.json
 ├─ src/
 │  ├─ __init__.py
 │  ├─ services.py
@@ -267,6 +259,10 @@ pip install -r requirements.txt
 │  ├─ summary.py
 │  ├─ resolver.py
 │  ├─ ui.py
+│  ├─ data_pipeline/
+│  │  ├─ common.py
+│  │  ├─ fetch.py
+│  │  └─ build.py
 │  └─ api/
 │     ├─ __init__.py
 │     ├─ app.py
@@ -275,6 +271,7 @@ pip install -r requirements.txt
    ├─ conftest.py
    ├─ test_api.py
    ├─ test_data.py
+   ├─ test_data_pipeline.py
    ├─ test_geocoding.py
    ├─ test_resolver.py
    ├─ test_scoring.py

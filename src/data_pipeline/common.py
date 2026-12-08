@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import math
+import os
 import unicodedata
 from collections.abc import Iterable, Sequence
+from pathlib import Path
 
 from src.config import BASE_DIR
 
@@ -14,6 +16,26 @@ CITY = "臺中市"
 APP_CITY = "台中市"
 
 EARTH_RADIUS_KM = 6371.0088
+
+
+def load_env(path: Path = BASE_DIR / ".env") -> None:
+    """Load KEY=VALUE lines from .env into os.environ without overriding existing variables."""
+    if not path.exists():
+        return
+    for line in path.read_text(encoding="utf-8-sig").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        os.environ.setdefault(key.strip(), value.strip().strip("\"'"))
+
+
+def require_env(name: str) -> str:
+    load_env()
+    value = os.environ.get(name, "")
+    if not value:
+        raise SystemExit(f"Missing {name}: put it in the project-root .env (see docs/06_資料來源與計算方式.md).")
+    return value
 
 
 def normalize_text(value: object) -> str:
@@ -66,3 +88,49 @@ def polygon_area_centroid(rings: Sequence[Sequence[Sequence[float]]]) -> tuple[f
         sx += lon * area
         sy += lat * area
     return abs(total), sx / total, sy / total
+
+
+def rings_to_multipolygon(rings: Sequence[Sequence[Sequence[float]]], digits: int = 6) -> list:
+    """Group shapefile rings into GeoJSON MultiPolygon coordinates.
+
+    Shapefile outer rings are clockwise and holes counter-clockwise; a hole is attached to the
+    outer ring before it. Output follows RFC 7946 (exterior counter-clockwise).
+    """
+    polygons: list[list] = []
+    for ring in rings:
+        coords = [[round(lon, digits), round(lat, digits)] for lon, lat in ring]
+        signed, _, _ = ring_area_centroid(ring, ring[0][1])
+        if signed < 0 or not polygons:  # clockwise -> new outer ring
+            polygons.append([coords[::-1]])
+        else:
+            polygons[-1].append(coords[::-1])
+    return polygons
+
+
+def assign_points(lons: Sequence[float], lats: Sequence[float], features: Sequence[dict]) -> list[str | None]:
+    """Name of the district polygon containing each point (even-odd rule), or None."""
+    import numpy as np
+
+    px, py = np.asarray(lons, dtype=float), np.asarray(lats, dtype=float)
+    result: list[str | None] = [None] * len(px)
+    for feature in features:
+        rings = [np.asarray(ring) for polygon in feature["geometry"]["coordinates"] for ring in polygon]
+        allpts = np.vstack(rings)
+        (xmin, ymin), (xmax, ymax) = allpts.min(axis=0), allpts.max(axis=0)
+        candidates = np.flatnonzero((px >= xmin) & (px <= xmax) & (py >= ymin) & (py <= ymax))
+        if not len(candidates):
+            continue
+        x1 = np.concatenate([r[:-1, 0] for r in rings])
+        y1 = np.concatenate([r[:-1, 1] for r in rings])
+        x2 = np.concatenate([r[1:, 0] for r in rings])
+        y2 = np.concatenate([r[1:, 1] for r in rings])
+        for start in range(0, len(candidates), 256):
+            idx = candidates[start:start + 256]
+            x, y = px[idx, None], py[idx, None]
+            straddles = (y1 > y) != (y2 > y)
+            with np.errstate(divide="ignore", invalid="ignore"):
+                cross_x = (x2 - x1) * (y - y1) / (y2 - y1) + x1
+            inside = (straddles & (x < cross_x)).sum(axis=1) % 2 == 1
+            for i in idx[inside]:
+                result[i] = feature["properties"]["district"]
+    return result

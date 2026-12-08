@@ -15,13 +15,30 @@ from pathlib import Path
 import httpx
 import pandas as pd
 
-from src.data_pipeline.common import CITY, RAW_DIR, match_district, normalize_text, polygon_area_centroid
+from src.data_pipeline.common import (
+    CITY,
+    RAW_DIR,
+    match_district,
+    normalize_text,
+    polygon_area_centroid,
+    require_env,
+    rings_to_multipolygon,
+)
 
 DATA_GOV_API = "https://data.gov.tw/api/v2/rest/dataset/{}"
 TIMEOUT = httpx.Timeout(300.0, connect=60.0)
 
 POPULATION_PERIOD = "11511"  # ROC year 115, month 11 (2026-11)
 ACCIDENT_YEAR = "115"  # 2026
+AIR_START, AIR_END = "2025-12-01", "2026-11-30"  # 12 months of hourly PM2.5
+# Taichung plus neighbouring counties, so edge districts have stations on every side.
+AIR_COUNTIES = {"臺中市", "彰化縣", "南投縣", "苗栗縣"}
+# Industrial and traffic stations measure local sources, not the general living environment.
+AIR_EXCLUDED_TYPES = {"工業站", "交通站"}
+
+MOENV_API = "https://data.moenv.gov.tw/api/v2/{}"
+TDX_TOKEN_URL = "https://tdx.transportdata.tw/auth/realms/TDXConnect/protocol/openid-connect/token"
+TDX_API = "https://tdx.transportdata.tw/api/basic{}"
 
 SOURCES: dict[str, dict[str, str]] = {
     "districts": {
@@ -65,6 +82,19 @@ SOURCES: dict[str, dict[str, str]] = {
         "dataset": "https://data.gov.tw/dataset/12818 ; https://data.gov.tw/dataset/13139",
         "period": "2026 年（民國 115 年）已公布月份",
         "file": "traffic_accidents.csv.gz",
+    },
+    "air": {
+        "title": "空氣品質監測小時值（一般污染物，每日更新）aqx_p_15；測站基本資料 aqx_p_07",
+        "publisher": "環境部",
+        "dataset": "https://data.gov.tw/dataset/35131",
+        "period": f"{AIR_START}～{AIR_END}",
+        "file": "air_pm25_hourly.csv.gz",
+    },
+    "transit": {
+        "title": "公車站位（臺中市）、臺鐵車站、臺中捷運車站、高鐵車站",
+        "publisher": "交通部 TDX 運輸資料流通服務",
+        "dataset": "https://tdx.transportdata.tw/",
+        "file": "transit_stations.csv",
     },
 }
 
@@ -111,7 +141,7 @@ def fetch_districts(meta: dict) -> pd.DataFrame:
         dbf=io.BytesIO(archive.read(stem + ".dbf")),
         encoding="utf-8",
     )
-    rows = []
+    rows, features = [], []
     for shape_record in reader.iterShapeRecords():
         record = shape_record.record
         if record["COUNTYNAME"] != CITY:
@@ -120,6 +150,13 @@ def fetch_districts(meta: dict) -> pd.DataFrame:
         parts = list(shape_record.shape.parts) + [len(points)]
         rings = [points[a:b] for a, b in zip(parts, parts[1:])]
         area, lon, lat = polygon_area_centroid(rings)
+        features.append(
+            {
+                "type": "Feature",
+                "properties": {"town_code": record["TOWNCODE"], "district": record["TOWNNAME"]},
+                "geometry": {"type": "MultiPolygon", "coordinates": rings_to_multipolygon(rings)},
+            }
+        )
         rows.append(
             {
                 "town_code": record["TOWNCODE"],
@@ -130,7 +167,12 @@ def fetch_districts(meta: dict) -> pd.DataFrame:
                 "centroid_lon": round(lon, 5),
             }
         )
-    meta.update(url=url, version=stem)
+    features.sort(key=lambda f: f["properties"]["town_code"])
+    geojson = {"type": "FeatureCollection", "features": features}
+    (RAW_DIR / "districts.geojson").write_text(
+        json.dumps(geojson, ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf-8", newline="\n"
+    )
+    meta.update(url=url, version=stem, geojson="districts.geojson")
     return pd.DataFrame(rows).sort_values("town_code")
 
 
@@ -219,6 +261,91 @@ def fetch_accidents(meta: dict) -> pd.DataFrame:
     return df.sort_values(["發生日期", "發生時間", "發生地點"])
 
 
+def _moenv(dataset: str, **params) -> list[dict]:
+    key = require_env("MOENV_API_KEY")
+    with _client() as client:
+        response = client.get(MOENV_API.format(dataset), params={"api_key": key, "format": "json", **params})
+        response.raise_for_status()
+        return response.json()
+
+
+def fetch_air(meta: dict) -> pd.DataFrame:
+    stations = pd.DataFrame(_moenv("aqx_p_07", limit=1000))
+    stations = stations[stations["county"].isin(AIR_COUNTIES) & ~stations["sitetype"].isin(AIR_EXCLUDED_TYPES)]
+    stations = stations[["siteid", "sitename", "county", "township", "sitetype", "twd97lat", "twd97lon"]]
+    _write_csv(stations.sort_values("siteid", key=lambda c: c.astype(int)), "air_stations.csv")
+    frames = []
+    for name in stations["sitename"]:
+        # newest first; 1000 daily rows cover more than the 12-month window
+        rows = _moenv("aqx_p_15", limit=1000, sort="monitordate desc", filters=f"itemengname,EQ,PM2.5|sitename,EQ,{name}")
+        df = pd.DataFrame(rows)
+        df["monitordate"] = df["monitordate"].str.strip()
+        df = df[(df["monitordate"] >= AIR_START) & (df["monitordate"] <= AIR_END)]
+        frames.append(df)
+        print(f"  {name}: {len(df)} days")
+    hourly = [f"monitorvalue{h:02d}" for h in range(24)]
+    df = pd.concat(frames)[["siteid", "sitename", "monitordate", *hourly]]
+    meta.update(stations_file="air_stations.csv", stations=len(stations))
+    return df.sort_values(["sitename", "monitordate"])
+
+
+def _tdx(path: str, token: str, **params) -> object:
+    with _client() as client:
+        response = client.get(TDX_API.format(path), params={"$format": "JSON", **params}, headers={"authorization": f"Bearer {token}"})
+        response.raise_for_status()
+        return response.json()
+
+
+def fetch_transit(meta: dict) -> pd.DataFrame:
+    with _client() as client:
+        response = client.post(
+            TDX_TOKEN_URL,
+            data={
+                "grant_type": "client_credentials",
+                "client_id": require_env("TDX_CLIENT_ID"),
+                "client_secret": require_env("TDX_CLIENT_SECRET"),
+            },
+        )
+        response.raise_for_status()
+        token = response.json()["access_token"]
+    rows = []
+    for station in _tdx("/v2/Bus/Station/City/Taichung", token):
+        position = station["StationPosition"]
+        rows.append(
+            {
+                "kind": "bus",
+                "uid": station["StationUID"],
+                "name": station["StationName"]["Zh_tw"],
+                "lon": position["PositionLon"],
+                "lat": position["PositionLat"],
+                "routes": len({stop["RouteUID"] for stop in station.get("Stops", [])}),
+            }
+        )
+    rail = [
+        ("tra", _tdx("/v3/Rail/TRA/Station", token)["Stations"]),
+        ("thsr", _tdx("/v2/Rail/THSR/Station", token)),
+        ("tmrt", _tdx("/v2/Rail/Metro/Station/TMRT", token)),
+    ]
+    for kind, stations in rail:
+        for station in stations:
+            position = station["StationPosition"]
+            rows.append(
+                {
+                    "kind": kind,
+                    "uid": station["StationUID"],
+                    "name": station["StationName"]["Zh_tw"],
+                    "lon": position["PositionLon"],
+                    "lat": position["PositionLat"],
+                    "routes": "",
+                }
+            )
+    df = pd.DataFrame(rows)
+    # keep a generous bounding box around Taichung; build assigns districts by polygon
+    df = df[df["lon"].between(120.4, 121.5) & df["lat"].between(23.95, 24.5)]
+    meta.update(counts=df["kind"].value_counts().to_dict())
+    return df.sort_values(["kind", "uid"])
+
+
 FETCHERS = {
     "districts": fetch_districts,
     "population": fetch_population,
@@ -226,6 +353,8 @@ FETCHERS = {
     "medical": fetch_medical,
     "debris": fetch_debris,
     "accidents": fetch_accidents,
+    "air": fetch_air,
+    "transit": fetch_transit,
 }
 
 

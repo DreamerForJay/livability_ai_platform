@@ -7,8 +7,9 @@
       "file": "districts.csv",
       "url": "https://www.tgos.tw/tgos/VirtualDir/Product/3fe61d4a-ca23-4f45-8aca-4a536f40f290/鄉(鎮、市、區)界線1140318.zip",
       "version": "TOWN_MOI_1140318",
+      "geojson": "districts.geojson",
       "rows": 29,
-      "retrieved_at": "2026-12-08T17:42:45Z"
+      "retrieved_at": "2026-12-08T17:57:01Z"
     },
     "population": {
       "title": "村里戶數、單一年齡人口（新增區域代碼），API 代碼 ODRP014",
@@ -71,21 +72,102 @@
       "date_range": "20260101-20261128",
       "rows": 59834,
       "retrieved_at": "2026-12-08T17:43:30Z"
+    },
+    "air": {
+      "title": "空氣品質監測小時值（一般污染物，每日更新）aqx_p_15；測站基本資料 aqx_p_07",
+      "publisher": "環境部",
+      "dataset": "https://data.gov.tw/dataset/35131",
+      "period": "2025-12-01～2026-11-30",
+      "file": "air_pm25_hourly.csv.gz",
+      "stations_file": "air_stations.csv",
+      "stations": 14,
+      "rows": 5084,
+      "retrieved_at": "2026-12-08T17:57:08Z"
+    },
+    "transit": {
+      "title": "公車站位（臺中市）、臺鐵車站、臺中捷運車站、高鐵車站",
+      "publisher": "交通部 TDX 運輸資料流通服務",
+      "dataset": "https://tdx.transportdata.tw/",
+      "file": "transit_stations.csv",
+      "counts": {
+        "bus": 6783,
+        "tra": 31,
+        "tmrt": 18,
+        "thsr": 1
+      },
+      "rows": 6833,
+      "retrieved_at": "2026-12-08T17:57:09Z"
     }
   },
   "periods": {
     "medical_as_of": "20261208",
-    "accidents": "2026-01-01～2026-11-28（332 天）"
+    "accidents": "2026-01-01～2026-11-28（332 天）",
+    "air": "2025-12-01～2026-11-30",
+    "air_stations_used": {
+      "三義": {
+        "pm25": 10.775,
+        "coverage": 0.9803
+      },
+      "二林": {
+        "pm25": 16.464,
+        "coverage": 0.9782
+      },
+      "南投": {
+        "pm25": 15.228,
+        "coverage": 0.9841
+      },
+      "員林": {
+        "pm25": 16.543,
+        "coverage": 0.9839
+      },
+      "埔里": {
+        "pm25": 14.323,
+        "coverage": 0.9825
+      },
+      "大城": {
+        "pm25": 15.322,
+        "coverage": 0.9356
+      },
+      "大里": {
+        "pm25": 13.787,
+        "coverage": 0.9717
+      },
+      "彰化": {
+        "pm25": 13.946,
+        "coverage": 0.9898
+      },
+      "忠明": {
+        "pm25": 13.722,
+        "coverage": 0.9909
+      },
+      "沙鹿": {
+        "pm25": 13.867,
+        "coverage": 0.9823
+      },
+      "竹山": {
+        "pm25": 16.277,
+        "coverage": 0.9857
+      },
+      "苗栗": {
+        "pm25": 12.37,
+        "coverage": 0.9901
+      },
+      "西屯": {
+        "pm25": 13.324,
+        "coverage": 0.9792
+      },
+      "豐原": {
+        "pm25": 11.925,
+        "coverage": 0.9887
+      }
+    }
   },
   "methods": {
     "facility_score": "每平方公里的五大超商（含全聯）門市數，取 log(1+x) 後以 29 區做 min-max 轉為 0–100。",
     "public_service_score": "每萬人的健保特約醫院與診所數，以 29 區做 min-max 轉為 0–100。",
     "risk_score": "兩項各占一半：土石流潛勢溪流條數取 log(1+x) 後 min-max；每千人年化交通事故件數（A1＋A2）min-max。分數越高風險越高。",
-    "air_quality_score": "尚未計算（需要環境部 API 金鑰）。",
-    "transport_score": "尚未計算（需要 TDX API 金鑰）。"
+    "air_quality_score": "各測站 12 個月 PM2.5 小時值平均（有效時數須達 75%），以區中心點對最近 4 站做反距離平方加權，再以絕對標準轉為 0–100：5 µg/m³（WHO 年均建議值）為 100 分，35 µg/m³（WHO 第一階段過渡目標）為 0 分，線性內插。",
+    "transport_score": "每平方公里公車站位×路線數取 log(1+x) 後 min-max 占 70%；區內臺鐵、高鐵、捷運車站數取 log(1+x) 後 min-max 占 30%。"
   },
-  "missing_scores": [
-    "air_quality_score",
-    "transport_score"
-  ]
+  "missing_scores": []
 }

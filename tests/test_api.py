@@ -44,7 +44,9 @@ def test_metadata(client):
     assert response.status_code == 200
     payload = response.json()
     assert payload["city"] == "台中市"
-    assert {"data_status", "current_sources", "next_sources"} <= payload.keys()
+    assert payload["data_status"] == "open_data"
+    assert {"data_status", "current_sources", "next_sources", "methods"} <= payload.keys()
+    assert all(source["title"] and source["publisher"] for source in payload["current_sources"])
 
 
 def test_regions_ranked_with_default_weights(client):

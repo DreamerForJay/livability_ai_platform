@@ -7,7 +7,15 @@ import pandas as pd
 import pytest
 
 from src.data_pipeline import build
-from src.data_pipeline.common import RAW_DIR, PROCESSED_DIR, match_district, polygon_area_centroid
+from src.data_pipeline.common import (
+    PROCESSED_DIR,
+    RAW_DIR,
+    assign_points,
+    load_env,
+    match_district,
+    polygon_area_centroid,
+    rings_to_multipolygon,
+)
 
 DISTRICTS = ["中區", "東區", "東勢區", "西屯區"]
 
@@ -39,6 +47,17 @@ def test_polygon_area_centroid_with_hole():
     holed, lon, lat = polygon_area_centroid([outer, hole])
     assert holed == pytest.approx(full * 0.75, rel=0.01)
     assert lon > 120.05 and lat > 24.05  # centroid moves away from the hole
+
+
+def test_pm25_score_uses_absolute_scale():
+    assert build.pm25_score(pd.Series([5.0, 20.0, 35.0, 2.0, 50.0])).tolist() == [100.0, 50.0, 0.0, 100.0, 0.0]
+
+
+def test_assign_points_handles_holes():
+    outer = [[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]]
+    hole = [[4, 4], [4, 6], [6, 6], [6, 4], [4, 4]]
+    features = [{"properties": {"district": "A"}, "geometry": {"coordinates": [[outer, hole]]}}]
+    assert assign_points([1, 5, 11], [1, 5, 5], features) == ["A", None, None]
 
 
 def test_min_max():
@@ -73,6 +92,42 @@ def raw_dir(tmp_path):
         pd.DataFrame(
             {"發生日期": ["20260101", "20260102", "20260110"], "district": ["中區", "中區", "中區"]}
         ).to_csv(f, index=False)
+    # two 0.1° squares; 中區 around (120.65, 24.15), 和平區 around (121.15, 24.25)
+    def square(lon, lat):
+        return [[[lon, lat], [lon + 0.1, lat], [lon + 0.1, lat + 0.1], [lon, lat + 0.1], [lon, lat]]]
+
+    geojson = {
+        "type": "FeatureCollection",
+        "features": [
+            {"type": "Feature", "properties": {"district": "中區"}, "geometry": {"type": "MultiPolygon", "coordinates": [square(120.6, 24.1)]}},
+            {"type": "Feature", "properties": {"district": "和平區"}, "geometry": {"type": "MultiPolygon", "coordinates": [square(121.1, 24.2)]}},
+        ],
+    }
+    (tmp_path / "districts.geojson").write_text(json.dumps(geojson), encoding="utf-8")
+    pd.DataFrame(
+        [
+            {"kind": "bus", "uid": "B1", "name": "a", "lon": 120.65, "lat": 24.15, "routes": 3},
+            {"kind": "bus", "uid": "B2", "name": "b", "lon": 120.66, "lat": 24.16, "routes": 2},
+            {"kind": "bus", "uid": "B3", "name": "c", "lon": 121.15, "lat": 24.25, "routes": 1},
+            {"kind": "bus", "uid": "B4", "name": "outside", "lon": 120.0, "lat": 24.0, "routes": 9},
+            {"kind": "tra", "uid": "T1", "name": "d", "lon": 120.65, "lat": 24.12, "routes": None},
+        ]
+    ).to_csv(tmp_path / "transit_stations.csv", index=False)
+    pd.DataFrame(
+        [
+            {"siteid": "1", "sitename": "近中區", "twd97lat": 24.16, "twd97lon": 120.70},
+            {"siteid": "2", "sitename": "近和平", "twd97lat": 24.25, "twd97lon": 121.10},
+            {"siteid": "3", "sitename": "缺資料", "twd97lat": 24.20, "twd97lon": 120.90},
+        ]
+    ).to_csv(tmp_path / "air_stations.csv", index=False)
+    hours = {f"monitorvalue{h:02d}": None for h in range(24)}
+    air = []
+    for day in ("2026-01-01", "2026-01-02"):
+        air.append({"siteid": "1", "sitename": "近中區", "monitordate": day, **hours, **{f"monitorvalue{h:02d}": 20 for h in range(24)}})
+        air.append({"siteid": "2", "sitename": "近和平", "monitordate": day, **hours, **{f"monitorvalue{h:02d}": 5 for h in range(23)}, "monitorvalue23": "x"})
+        air.append({"siteid": "3", "sitename": "缺資料", "monitordate": day, **hours, "monitorvalue00": 99})
+    with gzip.open(tmp_path / "air_pm25_hourly.csv.gz", "wt", encoding="utf-8") as f:
+        pd.DataFrame(air).to_csv(f, index=False)
     (tmp_path / "sources.json").write_text(
         json.dumps({"medical": {"retrieved_at": "2026-12-08T00:00:00Z"}}), encoding="utf-8"
     )
@@ -92,6 +147,13 @@ def test_compute_metrics(raw_dir):
     assert central["accidents_per_1k_per_year"] == pytest.approx(10.95)
     assert heping["traffic_accidents"] == 0
     assert meta["periods"]["accidents"].startswith("2026-01-01～2026-01-10")
+    # bus: route-stops summed per district, the point outside every polygon is dropped
+    assert central["bus_route_stops"] == 5 and heping["bus_route_stops"] == 1
+    assert central["rail_stations"] == 1 and heping["rail_stations"] == 0
+    # air: the station with 1/24 coverage is excluded; the invalid "x" reading is ignored
+    assert set(meta["periods"]["air_stations_used"]) == {"近中區", "近和平"}
+    assert meta["periods"]["air_stations_used"]["近和平"]["pm25"] == 5.0
+    assert 5.0 < heping["pm25_ugm3"] < central["pm25_ugm3"] < 20.0
 
 
 def test_compute_scores(raw_dir):
@@ -104,6 +166,8 @@ def test_compute_scores(raw_dir):
     # 中區 tops accidents, 和平區 tops debris flows: each gets half of the risk score
     assert scores["risk_score"].tolist() == [50.0, 50.0]
     assert scores.loc["台中市中區", "region_id"] == "66000010"
+    assert scores.loc["台中市中區", "transport_score"] == 100 and scores.loc["台中市和平區", "transport_score"] == 0
+    assert scores.loc["台中市和平區", "air_quality_score"] > scores.loc["台中市中區", "air_quality_score"]
 
 
 @pytest.mark.skipif(not (RAW_DIR / "sources.json").exists(), reason="data/raw not fetched")
@@ -114,3 +178,28 @@ def test_committed_output_matches_raw_data():
     committed = pd.read_csv(PROCESSED_DIR / "regions.csv", dtype={"region_id": str})
     assert len(committed) == 29
     pd.testing.assert_frame_equal(committed, expected, check_dtype=False)
+
+
+def test_rings_to_multipolygon_groups_holes():
+    outer_cw = [(0, 0), (0, 1), (1, 1), (1, 0), (0, 0)]
+    hole_ccw = [(0.2, 0.2), (0.8, 0.2), (0.8, 0.8), (0.2, 0.8), (0.2, 0.2)]
+    second_cw = [(2, 0), (2, 1), (3, 1), (3, 0), (2, 0)]
+    polygons = rings_to_multipolygon([outer_cw, hole_ccw, second_cw])
+    assert [len(p) for p in polygons] == [2, 1]
+    assert polygons[0][0] == [list(p) for p in outer_cw[::-1]]  # exterior becomes counter-clockwise
+
+
+def test_load_env(tmp_path, monkeypatch):
+    env = tmp_path / ".env"
+    env.write_bytes(b"# comment\r\nPIPELINE_TEST_A=one\r\nPIPELINE_TEST_B = 'two'\r\nPIPELINE_TEST_C=keep\r\n")
+    monkeypatch.delenv("PIPELINE_TEST_A", raising=False)
+    monkeypatch.delenv("PIPELINE_TEST_B", raising=False)
+    monkeypatch.setenv("PIPELINE_TEST_C", "existing")
+    load_env(env)
+    import os
+
+    assert os.environ["PIPELINE_TEST_A"] == "one"
+    assert os.environ["PIPELINE_TEST_B"] == "two"
+    assert os.environ["PIPELINE_TEST_C"] == "existing"
+    monkeypatch.delenv("PIPELINE_TEST_A")
+    monkeypatch.delenv("PIPELINE_TEST_B")
