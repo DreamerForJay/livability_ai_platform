@@ -1,14 +1,24 @@
 from __future__ import annotations
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query
 
 from src.config import API_DOCS_ENABLED
 from src.config import DEFAULT_WEIGHTS
-from src.services import get_region, list_regions, metadata, resolve_query
+from src.scoring import effective_weights
+from src.services import (
+    UnknownCountyError,
+    check_county,
+    counties,
+    get_region,
+    list_regions,
+    metadata,
+    resolve_query,
+)
 from src.summary import answer_question
 from src.api.schemas import (
     AskPayload,
     AskResponse,
+    CountyResponse,
     DemoFlowResponse,
     RankingResponse,
     RegionResponse,
@@ -28,8 +38,18 @@ app = FastAPI(
 )
 
 
+COUNTY_QUERY = Query(default=None, description="縣市名稱，例如「台北市」；未填時為台中市。分數只在同一縣市內比較。")
+
+
 def weights_to_dict(payload: WeightsPayload | None) -> dict[str, float]:
     return payload.model_dump() if payload else DEFAULT_WEIGHTS.copy()
+
+
+def valid_county(county: str | None) -> str:
+    try:
+        return check_county(county)
+    except UnknownCountyError:
+        raise HTTPException(status_code=404, detail=f"找不到縣市「{county}」，可用的縣市見 /counties。") from None
 
 
 @app.get("/health")
@@ -42,16 +62,29 @@ def get_metadata() -> dict[str, object]:
     return metadata()
 
 
+@app.get("/counties", response_model=list[CountyResponse])
+def county_list() -> list[CountyResponse]:
+    return [CountyResponse(**item) for item in counties()]
+
+
+def ranking(weights: dict[str, float], county: str | None) -> RankingResponse:
+    county = valid_county(county)
+    return RankingResponse(
+        county=county,
+        items=[RegionResponse(**item) for item in list_regions(weights, county)],
+        # Report the weights used for scoring (normalized; defaults when all are 0), not the raw input (B-02).
+        weights=effective_weights(weights),
+    )
+
+
 @app.get("/regions", response_model=RankingResponse)
-def regions() -> RankingResponse:
-    weights = DEFAULT_WEIGHTS.copy()
-    return RankingResponse(items=[RegionResponse(**item) for item in list_regions(weights)], weights=weights)
+def regions(county: str | None = COUNTY_QUERY) -> RankingResponse:
+    return ranking(DEFAULT_WEIGHTS.copy(), county)
 
 
 @app.post("/score", response_model=RankingResponse)
-def score(payload: WeightsPayload) -> RankingResponse:
-    weights = weights_to_dict(payload)
-    return RankingResponse(items=[RegionResponse(**item) for item in list_regions(weights)], weights=weights)
+def score(payload: WeightsPayload, county: str | None = COUNTY_QUERY) -> RankingResponse:
+    return ranking(weights_to_dict(payload), county)
 
 
 @app.get("/regions/{identifier}", response_model=RegionResponse)
@@ -64,7 +97,7 @@ def region_detail(identifier: str) -> RegionResponse:
 
 @app.post("/resolve", response_model=ResolveResponse)
 def resolve(payload: ResolvePayload) -> ResolveResponse:
-    matched = resolve_query(payload.query, weights_to_dict(payload.weights))
+    matched = resolve_query(payload.query, weights_to_dict(payload.weights), valid_county(payload.county))
     if not matched:
         raise HTTPException(status_code=404, detail="目前無法解析該地址或地標。")
     return ResolveResponse(**matched)
@@ -73,7 +106,7 @@ def resolve(payload: ResolvePayload) -> ResolveResponse:
 @app.post("/ask", response_model=AskResponse)
 def ask(payload: AskPayload) -> AskResponse:
     weights = weights_to_dict(payload.weights)
-    ranked_items = list_regions(weights)
+    ranked_items = list_regions(weights, valid_county(payload.county))
     import pandas as pd
 
     ranked_df = pd.DataFrame(ranked_items)

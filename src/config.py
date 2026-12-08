@@ -3,7 +3,17 @@ from pathlib import Path
 
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-DATA_PATH = BASE_DIR / "data" / "processed" / "regions_demo.csv"
+DATA_PATH = BASE_DIR / "data" / "processed" / "regions.csv"
+DATA_META_PATH = BASE_DIR / "data" / "processed" / "regions_meta.json"
+GEOJSON_PATH = BASE_DIR / "data" / "processed" / "districts.geojson"
+
+# The app opens on Taichung; API calls without a county also use it (F-06).
+DEFAULT_COUNTY = "台中市"
+# Display order of the 22 counties (north to south, then the east and the islands).
+COUNTY_ORDER = (
+    "台北市", "新北市", "基隆市", "桃園市", "新竹市", "新竹縣", "苗栗縣", "台中市", "彰化縣", "南投縣", "雲林縣",
+    "嘉義市", "嘉義縣", "台南市", "高雄市", "屏東縣", "宜蘭縣", "花蓮縣", "台東縣", "澎湖縣", "金門縣", "連江縣",
+)
 
 DEFAULT_WEIGHTS = {
     "air_quality_score": 0.25,

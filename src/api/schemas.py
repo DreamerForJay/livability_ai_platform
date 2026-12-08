@@ -14,16 +14,19 @@ class WeightsPayload(BaseModel):
 class AskPayload(BaseModel):
     question: str
     weights: WeightsPayload | None = None
+    county: str | None = Field(default=None, description="縣市名稱，例如「台北市」；未填時為台中市。")
 
 
 class ResolvePayload(BaseModel):
     query: str
     weights: WeightsPayload | None = None
+    county: str | None = Field(default=None, description="優先搜尋的縣市；查詢內容含縣市名稱時以查詢為準。未填時為台中市。")
 
 
 class RegionResponse(BaseModel):
     region_id: str
     region_name: str
+    county: str
     air_quality_score: float
     facility_score: float
     transport_score: float
@@ -47,8 +50,14 @@ class ResolveResponse(BaseModel):
 
 
 class RankingResponse(BaseModel):
+    county: str
     items: list[RegionResponse]
-    weights: dict[str, float]
+    weights: dict[str, float] = Field(description="實際用來計分的權重：正規化為總和 1；全部為 0 時改用預設權重。")
+
+
+class CountyResponse(BaseModel):
+    county: str
+    regions: int
 
 
 class AskResponse(BaseModel):

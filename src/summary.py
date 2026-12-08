@@ -3,44 +3,59 @@ from __future__ import annotations
 import pandas as pd
 
 
-def classify_level(score: float) -> str:
-    if score >= 85:
+# Labels are relative to the other regions (percentile columns from src.scoring), because the
+# scores themselves are relative positions among Taichung's districts (F-01).
+HIGH, LOW = 2 / 3, 1 / 3
+
+
+def classify_level(percentile: float) -> str:
+    """Top 20% / next 30% / next 30% / bottom 20% of the regions by livability score."""
+    if percentile > 0.8:
         return "非常適合"
-    if score >= 78:
+    if percentile > 0.5:
         return "適合"
-    if score >= 70:
+    if percentile > 0.2:
         return "可考慮"
     return "需審慎評估"
 
 
+def _high(row: pd.Series, indicator: str) -> bool:
+    return row[f"{indicator}_percentile"] > HIGH
+
+
+def _low(row: pd.Series, indicator: str) -> bool:
+    return row[f"{indicator}_percentile"] <= LOW
+
+
 def generate_region_summary(row: pd.Series) -> str:
-    level = classify_level(float(row["livability_score"]))
+    level = classify_level(float(row["livability_percentile"]))
     strengths = []
     warnings = []
 
-    if row["facility_score"] >= 85:
+    if _high(row, "facility"):
         strengths.append("生活機能完整")
-    if row["transport_score"] >= 85:
+    if _high(row, "transport"):
         strengths.append("交通可近性高")
-    if row["public_service_score"] >= 85:
+    if _high(row, "public_service"):
         strengths.append("公共服務資源充足")
-    if row["air_quality_score"] >= 80:
-        strengths.append("環境品質相對穩定")
+    if _high(row, "air_quality"):
+        strengths.append("空氣品質相對較好")
 
-    if row["risk_score"] >= 40:
+    if _high(row, "risk"):
         warnings.append("風險暴露偏高")
-    if row["air_quality_score"] < 72:
-        warnings.append("空氣品質需持續觀察")
-    if row["facility_score"] < 75:
+    if _low(row, "air_quality"):
+        warnings.append("空氣品質相對較差")
+    if _low(row, "facility"):
         warnings.append("生活機能相對有限")
 
     strength_text = "、".join(strengths[:3]) if strengths else "整體表現均衡"
     warning_text = "、".join(warnings[:2]) if warnings else "目前沒有明顯短板"
 
     return (
-        f"{row['region_name']} 的綜合宜居分數為 {row['livability_score']}，屬於「{level}」等級。"
+        f"{row['region_name']} 的綜合宜居分數為 {row['livability_score']}，排名第 {int(row['rank'])}，"
+        f"屬於「{level}」等級。"
         f"主要優勢為 {strength_text}；需注意 {warning_text}。"
-        "若目標族群為學生租屋、一般家庭或中小型店面設點，這個區域具備不錯的展示價值。"
+        f"適用情境：{'、'.join(persona_recommendations(row))}。"
     )
 
 
@@ -55,7 +70,8 @@ def answer_question(question: str, ranked_df: pd.DataFrame) -> str:
     if "最佳" in question or "最適合" in question or "推薦" in question:
         return (
             f"目前最推薦的區域是 {top['region_name']}，綜合分數 {top['livability_score']}。"
-            f"它在生活機能、交通與公共服務表現較完整，適合拿來做主要示範案例。"
+            "它在生活機能、交通與公共服務表現較完整，可列為優先考慮的區域；"
+            "實際選擇仍建議依自己的需求調整各指標權重。"
         )
 
     if "風險" in question or "安全" in question:
@@ -67,20 +83,20 @@ def answer_question(question: str, ranked_df: pd.DataFrame) -> str:
 
     return (
         f"依目前資料，整體表現最好的是 {top['region_name']}，最低的是 {bottom['region_name']}。"
-        "如果你要 Demo，建議比較前兩名與後兩名，最容易把差異說清楚。"
+        "可以直接比較排名前後的區域，查看生活機能、交通與風險等指標的差異。"
     )
 
 
 def persona_recommendations(row: pd.Series) -> list[str]:
     recommendations = []
 
-    if row["facility_score"] >= 85 and row["transport_score"] >= 85:
+    if _high(row, "facility") and _high(row, "transport"):
         recommendations.append("適合學生租屋與通勤族")
-    if row["public_service_score"] >= 84 and row["risk_score"] <= 35:
+    if _high(row, "public_service") and not _high(row, "risk"):
         recommendations.append("適合家庭居住與親子生活")
-    if row["facility_score"] >= 85 and row["risk_score"] <= 35:
+    if _high(row, "facility") and not _high(row, "risk"):
         recommendations.append("適合小型商業設點")
-    if row["air_quality_score"] >= 80 and row["risk_score"] <= 30:
+    if _high(row, "air_quality") and _low(row, "risk"):
         recommendations.append("適合長期居住規劃")
 
     if not recommendations:
@@ -92,15 +108,15 @@ def persona_recommendations(row: pd.Series) -> list[str]:
 def score_badges(row: pd.Series) -> list[str]:
     badges = []
 
-    if row["facility_score"] >= 85:
+    if _high(row, "facility"):
         badges.append("高機能")
-    if row["transport_score"] >= 85:
+    if _high(row, "transport"):
         badges.append("高交通便利")
-    if row["public_service_score"] >= 85:
+    if _high(row, "public_service"):
         badges.append("公共資源完整")
-    if row["risk_score"] >= 40:
+    if _high(row, "risk"):
         badges.append("需注意風險")
-    elif row["risk_score"] <= 30:
+    elif _low(row, "risk"):
         badges.append("低風險")
 
     return badges
@@ -111,8 +127,34 @@ def compare_regions(compare_df: pd.DataFrame) -> str:
         return "請先選擇要比較的區域。"
 
     top = compare_df.sort_values("livability_score", ascending=False).iloc[0]
+    if len(compare_df) < 2:
+        return f"{top['region_name']} 的綜合分數為 {top['livability_score']}，請再選擇至少一個區域進行比較。"
     weakest = compare_df.sort_values("livability_score").iloc[0]
     return (
         f"在目前比較組合中，{top['region_name']} 整體表現最佳，綜合分數 {top['livability_score']}；"
-        f"{weakest['region_name']} 相對需要更多條件補強。建議簡報時聚焦生活機能、交通便利與風險分數三個差異最大的面向。"
+        f"{weakest['region_name']} 相對需要更多條件補強。{_largest_gap_text(compare_df)}"
     )
+
+
+INDICATOR_LABELS = {
+    "air_quality_score": "空氣品質",
+    "facility_score": "生活機能",
+    "transport_score": "交通便利",
+    "public_service_score": "公共服務",
+    "risk_score": "風險",
+}
+
+
+def _largest_gap_text(compare_df: pd.DataFrame, limit: int = 3) -> str:
+    if len(compare_df) < 2:
+        return ""
+    gaps = {
+        column: float(compare_df[column].max() - compare_df[column].min())
+        for column in INDICATOR_LABELS
+        if column in compare_df.columns
+    }
+    ranked = [column for column, gap in sorted(gaps.items(), key=lambda item: item[1], reverse=True) if gap > 0]
+    if not ranked:
+        return "各項指標表現接近。"
+    names = "、".join(INDICATOR_LABELS[column] for column in ranked[:limit])
+    return f"各區差異最大的指標是{names}，選擇時可優先比較這幾項。"

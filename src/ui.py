@@ -5,9 +5,11 @@ import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 
-from src.config import DEFAULT_WEIGHTS
-from src.data_loader import load_regions
-from src.resolver import resolve_address, suggested_queries
+import math
+
+from src.config import DEFAULT_COUNTY, DEFAULT_WEIGHTS
+from src.data_loader import list_counties, load_all_regions, load_district_geojson
+from src.resolver import county_of, resolve_address, suggested_queries
 from src.scoring import build_breakdown, calculate_livability_score
 from src.summary import (
     answer_question,
@@ -27,6 +29,16 @@ METRIC_LABELS = {
     "livability_score": "綜合宜居分數",
 }
 
+# Chinese labels for every column a user can see in tables, chart axes, legends and hovers.
+COLUMN_LABELS = {
+    **METRIC_LABELS,
+    "region_name": "區域",
+    "county": "縣市",
+    "population": "人口",
+    "metric": "指標",
+    "score": "分數",
+}
+
 
 def inject_styles() -> None:
     st.markdown(
@@ -44,6 +56,7 @@ def inject_styles() -> None:
             --accent: #16324f;
             --badge-bg: #e9f4ee;
             --badge-text: #165b47;
+            --nav-bg: linear-gradient(135deg, rgba(255, 255, 255, 0.86) 0%, rgba(238, 246, 250, 0.82) 100%);
         }
         @media (prefers-color-scheme: dark) {
             :root {
@@ -58,6 +71,7 @@ def inject_styles() -> None:
                 --accent: #d9ecff;
                 --badge-bg: rgba(56, 101, 86, 0.40);
                 --badge-text: #d9f7ea;
+                --nav-bg: linear-gradient(135deg, rgba(17, 31, 46, 0.92) 0%, rgba(13, 23, 35, 0.88) 100%);
             }
         }
         .stApp {
@@ -109,7 +123,7 @@ def inject_styles() -> None:
             border: 1px solid rgba(255, 255, 255, 0.16);
             font-size: 0.9rem;
         }
-        .card {
+        .card, div[class*="st-key-card-"] {
             background: var(--card-bg);
             border: 1px solid var(--card-border);
             border-radius: 20px;
@@ -266,7 +280,7 @@ def inject_styles() -> None:
             font-size: 0.84rem;
             margin-top: 0.3rem;
         }
-        .search-shell {
+        .search-shell, .st-key-search-shell {
             background: var(--card-bg);
             border: 1px solid var(--card-border);
             border-radius: 22px;
@@ -333,7 +347,7 @@ def inject_styles() -> None:
             margin: 1rem 0 1.15rem 0;
         }
         .section-nav-card {
-            background: linear-gradient(135deg, rgba(255, 255, 255, 0.86) 0%, rgba(238, 246, 250, 0.82) 100%);
+            background: var(--nav-bg);
             border: 1px solid var(--card-border);
             border-radius: 20px;
             padding: 1rem 1.05rem;
@@ -387,6 +401,31 @@ def inject_styles() -> None:
             line-height: 1.6;
             margin-bottom: 0;
         }
+        /* Text on fixed dark surfaces stays white in light and dark mode.
+           Needed because `.stApp div/span/h1` above gives every element the theme text colour. */
+        .stApp .hero, .stApp .hero *,
+        .stApp .result-hero, .stApp .result-hero *,
+        .stApp .stButton button, .stApp .stButton button *,
+        .stApp .stDownloadButton button, .stApp .stDownloadButton button * {
+            color: #ffffff !important;
+        }
+        .stApp .result-hero .weight-meta {
+            color: #e8f0f7 !important;
+        }
+        /* Sidebar has a fixed dark background: inputs get a translucent dark fill for white text. */
+        [data-testid="stSidebar"] div[data-baseweb="select"] > div {
+            background: rgba(255, 255, 255, 0.12) !important;
+            border: 1px solid rgba(255, 255, 255, 0.32) !important;
+        }
+        [data-testid="stSidebar"] [data-testid="stCaptionContainer"],
+        [data-testid="stSidebar"] [data-testid="stCaptionContainer"] * {
+            color: #dce6f0 !important;
+            opacity: 1 !important;
+        }
+        /* Map attribution sits on a white box in both modes. */
+        .stApp .maplibregl-ctrl-attrib, .stApp .maplibregl-ctrl-attrib * {
+            color: #1f2937 !important;
+        }
         @media (max-width: 980px) {
             .stat-grid {
                 grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -402,6 +441,42 @@ def inject_styles() -> None:
         """,
         unsafe_allow_html=True,
     )
+
+
+COUNTY_KEY = "county"
+# Set when a search matches another county: applied on the next run, before the widgets exist.
+PENDING_COUNTY_KEY = "pending_county"
+# Counties with this many districts or fewer get a note: min-max over so few districts is coarse.
+SMALL_COUNTY = 4
+
+
+def query_key(county: str) -> str:
+    return f"query-{county}"
+
+
+def default_query(county: str, regions: pd.DataFrame) -> str:
+    if county == DEFAULT_COUNTY:
+        return "逢甲夜市"
+    county_regions = regions[regions["county"] == county]
+    return str(county_regions.sort_values("population", ascending=False).iloc[0]["region_name"])
+
+
+def render_county_selector(regions: pd.DataFrame) -> str:
+    pending = st.session_state.pop(PENDING_COUNTY_KEY, None)
+    if pending:
+        st.session_state[COUNTY_KEY] = pending["county"]
+        st.session_state[query_key(pending["county"])] = pending["query"]
+        # forget the query in the county we left, or switching back would jump here again
+        st.session_state.pop(query_key(pending["from"]), None)
+    counties = list_counties(regions)
+    st.session_state.setdefault(COUNTY_KEY, DEFAULT_COUNTY if DEFAULT_COUNTY in counties else counties[0])
+    st.sidebar.header("分析範圍")
+    county = st.sidebar.selectbox("縣市", counties, key=COUNTY_KEY)
+    size = int((regions["county"] == county).sum())
+    st.sidebar.caption(f"{county}共 {size} 個行政區，分數只在同一縣市內比較。")
+    if size <= SMALL_COUNTY:
+        st.sidebar.info(f"{county}只有 {size} 個行政區，各項分數多半落在最高或最低，差距會被放大。")
+    return county
 
 
 def render_sidebar() -> dict[str, float]:
@@ -443,9 +518,11 @@ def render_sidebar() -> dict[str, float]:
     total = air + facility + transport + public_service + risk
     normalized_total = min(total, 1.0)
 
-    st.sidebar.caption(f"Total weight: {total:.2f}")
+    st.sidebar.caption(f"權重總和：{total:.2f}")
     st.sidebar.progress(normalized_total)
-    if abs(total - 1.0) > 0.001:
+    if total <= 0:
+        st.sidebar.warning("所有權重都是 0，目前改用「均衡模式」的預設權重計算。")
+    elif abs(total - 1.0) > 0.001:
         st.sidebar.warning("目前權重總和不等於 1，分數會依相對比例計算。")
 
     return {
@@ -457,13 +534,14 @@ def render_sidebar() -> dict[str, float]:
     }
 
 
-def render_hero() -> None:
+def render_hero(regions: pd.DataFrame) -> None:
+    coverage = f"全台 {regions['county'].nunique()} 縣市．{len(regions)} 個行政區開放資料"
     st.markdown(
-        """
+        f"""
         <div class="hero">
             <div class="hero-meta">
                 <span class="hero-kicker">AI 決策儀表板</span>
-                <span class="hero-kicker">Taichung Demo Dataset</span>
+                <span class="hero-kicker">{coverage}</span>
             </div>
             <h1>臺灣宜居地智慧分析平台</h1>
             <p>
@@ -505,7 +583,7 @@ def render_steps() -> None:
             <div class="step-card">
                 <div class="step-index">Step 4</div>
                 <div class="step-title">建議</div>
-                <div class="panel-copy">輸出適用族群、風險提示與簡報可用結論。</div>
+                <div class="panel-copy">輸出適用族群、風險提示與決策建議。</div>
             </div>
         </div>
         """,
@@ -531,7 +609,7 @@ def render_metrics(ranked_df: pd.DataFrame) -> None:
                 <div class="metric-icon">📈</div>
                 <div class="stat-label">最高分</div>
                 <div class="stat-value">{top_region["livability_score"]}</div>
-                <div class="stat-subtext">作為首頁主展示案例</div>
+                <div class="stat-subtext">目前權重下的最高綜合分數</div>
             </div>
             <div class="stat-card">
                 <div class="metric-icon">🛡️</div>
@@ -549,7 +627,8 @@ def render_metrics(ranked_df: pd.DataFrame) -> None:
         """,
         unsafe_allow_html=True,
     )
-    st.caption(f"目前平均綜合分數為 {avg_score}，此頁以台中市示範資料呈現分析流程。")
+    county = top_region["county"]
+    st.caption(f"目前{county} {len(ranked_df)} 個行政區平均綜合分數為 {avg_score}。分數為{county}各區之間的相對比較。")
 
 
 def render_section_nav() -> None:
@@ -559,7 +638,7 @@ def render_section_nav() -> None:
             <div class="section-nav-card">
                 <div class="section-nav-label">Overview</div>
                 <div class="section-nav-title">總覽地圖</div>
-                <div class="section-nav-copy">先看分數分布、地圖熱點與整體排行，快速掌握示範區域差異。</div>
+                <div class="section-nav-copy">先看分數分布、地圖熱點與整體排行，快速掌握各區域差異。</div>
             </div>
             <div class="section-nav-card">
                 <div class="section-nav-label">Insight</div>
@@ -592,19 +671,38 @@ def render_section_banner(kicker: str, title: str, description: str) -> None:
     )
 
 
-def render_map(df: pd.DataFrame, focus_region: str | None = None) -> None:
-    plot_df = df.copy()
-    plot_df["marker_size"] = plot_df["population"] / 12000
-    plot_df["focus"] = plot_df["region_name"].eq(focus_region) if focus_region else False
+def _ring_area(ring: list) -> float:
+    return abs(sum(x1 * y2 - x2 * y1 for (x1, y1), (x2, y2) in zip(ring, ring[1:]))) / 2
 
-    fig = px.scatter_map(
-        plot_df,
-        lat="latitude",
-        lon="longitude",
+
+def map_view(geojson: dict) -> tuple[dict[str, float], float]:
+    """Centre and zoom that fit a county's districts.
+
+    Only each district's largest polygon is used, so remote islands (高雄市旗津區 includes 東沙 and
+    太平島) do not zoom the map out to the South China Sea. Calibrated so Taichung gets the zoom
+    used before F-06 (8.8).
+    """
+    rings = [max((polygon[0] for polygon in f["geometry"]["coordinates"]), key=_ring_area) for f in geojson["features"]]
+    lons = [x for ring in rings for x, _ in ring]
+    lats = [y for ring in rings for _, y in ring]
+    lon_min, lon_max, lat_min, lat_max = min(lons), max(lons), min(lats), max(lats)
+    span = max(lon_max - lon_min, (lat_max - lat_min) * 1.6, 0.05)
+    zoom = round(min(math.log2(360 / span) + 0.3, 12.0), 2)
+    return {"lat": (lat_min + lat_max) / 2, "lon": (lon_min + lon_max) / 2}, zoom
+
+
+def render_map(df: pd.DataFrame, focus_region: str | None = None) -> None:
+    geojson = load_district_geojson(df["county"].iloc[0])
+    center, zoom = map_view(geojson)
+    fig = px.choropleth_map(
+        df,
+        geojson=geojson,
+        locations="region_name",
+        featureidkey="properties.region_name",
         color="livability_score",
-        size="marker_size",
         hover_name="region_name",
         hover_data={
+            "region_name": False,
             "livability_score": True,
             "air_quality_score": True,
             "facility_score": True,
@@ -612,18 +710,33 @@ def render_map(df: pd.DataFrame, focus_region: str | None = None) -> None:
             "public_service_score": True,
             "risk_score": True,
             "population": True,
-            "marker_size": False,
-            "latitude": False,
-            "longitude": False,
-            "focus": False,
         },
+        labels=COLUMN_LABELS,
         color_continuous_scale="Tealgrn",
-        zoom=10,
+        center=center,
+        zoom=zoom,
+        opacity=0.75,
         height=520,
     )
+    fig.update_traces(marker_line_color="white", marker_line_width=0.8)
 
     if focus_region:
-        focus_df = plot_df[plot_df["region_name"] == focus_region]
+        focus_df = df[df["region_name"] == focus_region]
+        # outline only: a transparent fill with a thick red border on top of the coloured map
+        fig.add_trace(
+            go.Choroplethmap(
+                geojson=geojson,
+                locations=focus_df["region_name"],
+                featureidkey="properties.region_name",
+                z=[1] * len(focus_df),
+                colorscale=[[0, "rgba(0,0,0,0)"], [1, "rgba(0,0,0,0)"]],
+                showscale=False,
+                marker_line_color="#d1495b",
+                marker_line_width=3,
+                hoverinfo="skip",
+                name="查詢位置",
+            )
+        )
         fig.add_trace(
             go.Scattermap(
                 lat=focus_df["latitude"],
@@ -631,36 +744,51 @@ def render_map(df: pd.DataFrame, focus_region: str | None = None) -> None:
                 mode="markers+text",
                 text=focus_df["region_name"],
                 textposition="top right",
-                marker=go.scattermap.Marker(size=22, color="#d1495b"),
+                marker=go.scattermap.Marker(size=12, color="#d1495b"),
+                hoverinfo="skip",
                 name="查詢位置",
             )
         )
 
     fig.update_layout(map_style="open-street-map", margin=dict(l=0, r=0, t=0, b=0), showlegend=False)
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, width="stretch")
 
 
-def render_address_search(ranked_df: pd.DataFrame) -> str | None:
+def render_address_search(ranked_df: pd.DataFrame, regions: pd.DataFrame) -> str | None:
+    with st.container(key="search-shell"):
+        return _render_address_search_body(ranked_df, regions)
+
+
+def _render_address_search_body(ranked_df: pd.DataFrame, regions: pd.DataFrame) -> str | None:
+    county = ranked_df["county"].iloc[0]
+    suggestions = suggested_queries(county, ranked_df.sort_values("population", ascending=False)["region_name"].tolist())
+    if county == DEFAULT_COUNTY:
+        examples = "逢甲夜市、草悟道、台中火車站、台中市西屯區"
+    else:
+        examples = "、".join(suggestions[:3])
     st.markdown(
-        """
-        <div class="search-shell">
-            <div class="search-title">搜尋與定位</div>
-            <div class="search-copy">可輸入行政區、地標或常見地址關鍵字，例如：逢甲夜市、草悟道、台中火車站、台中市西屯區。</div>
+        f"""
+        <div class="search-title">搜尋與定位</div>
+        <div class="search-copy">可輸入行政區、地標或常見地址關鍵字，例如：{examples}。輸入其他縣市的地名時，會自動切換到該縣市。</div>
         """,
         unsafe_allow_html=True,
     )
-    query = st.text_input("搜尋地址或地標", value="逢甲夜市", placeholder="例如：逢甲夜市、草悟道、台中火車站")
+    key = query_key(county)
+    st.session_state.setdefault(key, default_query(county, regions))
+    query = st.text_input("搜尋地址或地標", key=key, placeholder=f"例如：{examples}")
     cols = st.columns([1.2, 0.8])
     with cols[1]:
         st.caption("建議查詢")
-        for item in suggested_queries():
+        for item in suggestions:
             st.write(f"- 🔎 {item}")
 
-    match = resolve_address(query, ranked_df)
+    match = resolve_address(query, regions, county)
     if not match:
-        st.warning("目前無法精準比對該地址，請先輸入台中市行政區或頁面提供的示範地標。")
-        st.markdown("</div>", unsafe_allow_html=True)
+        st.warning(f"目前無法精準比對該地址，請輸入{county}的行政區名稱，或參考上方的建議查詢。")
         return None
+    if county_of(match.region_name) != county:
+        st.session_state[PENDING_COUNTY_KEY] = {"county": county_of(match.region_name), "query": query, "from": county}
+        st.rerun()
 
     selected_row = ranked_df[ranked_df["region_name"] == match.region_name].iloc[0]
     st.success(
@@ -683,27 +811,22 @@ def render_address_search(ranked_df: pd.DataFrame) -> str | None:
     )
 
     left, right = st.columns([1, 1])
-    with left:
-        st.markdown('<div class="card">', unsafe_allow_html=True)
+    with left, st.container(key="card-location"):
         st.markdown('<div class="panel-title">定位結果</div>', unsafe_allow_html=True)
         st.markdown('<div class="panel-copy">系統已將輸入內容映射到對應行政區，並產生可解釋的區域判讀。</div>', unsafe_allow_html=True)
         st.metric("對應區域", selected_row["region_name"])
         st.metric("綜合宜居分數", selected_row["livability_score"])
         st.write(generate_region_summary(selected_row))
-        st.markdown("</div>", unsafe_allow_html=True)
-    with right:
-        st.markdown('<div class="card">', unsafe_allow_html=True)
+    with right, st.container(key="card-decision"):
         st.markdown('<div class="panel-title">決策建議</div>', unsafe_allow_html=True)
-        st.markdown('<div class="panel-copy">以下建議可作為租屋、家庭居住或商業設點的簡報話術。</div>', unsafe_allow_html=True)
+        st.markdown('<div class="panel-copy">依各項分數判斷適合的租屋、家庭居住或商業設點情境，供決策參考。</div>', unsafe_allow_html=True)
         st.markdown("**適用情境建議**")
         for item in persona_recommendations(selected_row):
             st.write(f"- {item}")
         st.markdown("**判讀標籤**")
         badges = "".join([f'<span class="badge">{badge}</span>' for badge in score_badges(selected_row)])
         st.markdown(badges, unsafe_allow_html=True)
-        st.markdown("</div>", unsafe_allow_html=True)
 
-    st.markdown("</div>", unsafe_allow_html=True)
     return selected_row["region_name"]
 
 
@@ -719,7 +842,7 @@ def render_breakdown(selected_row: pd.Series, weights: dict[str, float]) -> None
         ]
     )
     bar.update_layout(height=320, margin=dict(l=20, r=20, t=20, b=20), yaxis_title="加權貢獻")
-    st.plotly_chart(bar, use_container_width=True)
+    st.plotly_chart(bar, width="stretch")
 
 
 def render_rankings(ranked_df: pd.DataFrame) -> None:
@@ -735,8 +858,8 @@ def render_rankings(ranked_df: pd.DataFrame) -> None:
             "public_service_score",
             "risk_score",
         ]
-    ].rename(columns=METRIC_LABELS)
-    st.dataframe(display_df, use_container_width=True, hide_index=True)
+    ].rename(columns=COLUMN_LABELS)
+    st.dataframe(display_df, width="stretch", hide_index=True)
 
 
 def render_ai_panel(ranked_df: pd.DataFrame) -> None:
@@ -758,21 +881,19 @@ def render_region_analysis(ranked_df: pd.DataFrame, weights: dict[str, float], d
     selected_row = ranked_df[ranked_df["region_name"] == region_name].iloc[0]
 
     left, right = st.columns([0.95, 1.05])
-    with left:
-        st.markdown('<div class="card">', unsafe_allow_html=True)
+    with left, st.container(key="card-region-analysis"):
         st.metric("綜合宜居分數", selected_row["livability_score"])
         st.write(generate_region_summary(selected_row))
         st.markdown("**適合對象**")
         for item in persona_recommendations(selected_row):
             st.write(f"- {item}")
-        st.markdown("</div>", unsafe_allow_html=True)
     with right:
         render_breakdown(selected_row, weights)
 
 
 def render_compare(ranked_df: pd.DataFrame) -> None:
     st.markdown('<div class="section-title">多區域比較</div>', unsafe_allow_html=True)
-    st.markdown('<div class="hint">建議展示 2 到 3 個區域，最容易說清楚不同指標的取捨。</div>', unsafe_allow_html=True)
+    st.markdown('<div class="hint">選擇 2 到 3 個區域，比較各指標的強弱與取捨。</div>', unsafe_allow_html=True)
     options = ranked_df["region_name"].tolist()
     selected = st.multiselect("選擇 2 至 3 個區域比較", options=options, default=options[:2], max_selections=3)
     compare_df = ranked_df[ranked_df["region_name"].isin(selected)].copy()
@@ -800,10 +921,12 @@ def render_compare(ranked_df: pd.DataFrame) -> None:
         theta="metric",
         color="region_name",
         line_close=True,
+        labels=COLUMN_LABELS,
         color_discrete_sequence=["#1d4e89", "#2a9d8f", "#e76f51"],
     )
     fig.update_layout(height=430, margin=dict(l=20, r=20, t=20, b=20))
-    st.plotly_chart(fig, use_container_width=True)
+    fig.update_polars(radialaxis=dict(tickfont=dict(color="#8a9bb0")))
+    st.plotly_chart(fig, width="stretch")
     st.markdown(
         f'<div class="card"><div class="panel-title">比較結論</div><div class="panel-copy">{compare_regions(compare_df)}</div></div>',
         unsafe_allow_html=True,
@@ -811,14 +934,17 @@ def render_compare(ranked_df: pd.DataFrame) -> None:
 
 
 def render_export(ranked_df: pd.DataFrame) -> None:
+    county = ranked_df["county"].iloc[0]
     st.markdown('<div class="section-title">匯出與可信度說明</div>', unsafe_allow_html=True)
     st.markdown(
-        '<div class="card"><div class="panel-title">資料聲明</div><div class="panel-copy">資料來源目前為展示用示範資料，下一階段將以正式公開資料取代。分析結果屬決策輔助，不作唯一依據。</div></div>',
+        f'<div class="card"><div class="panel-title">資料聲明</div><div class="panel-copy">資料來自內政部、環境部、交通部 TDX、健保署、經濟部、警政署、農業部等政府開放資料（2025 年 12 月至 2026 年 11 月）。各項分數是{county} {len(ranked_df)} 個行政區之間的相對比較，空氣品質由測站推估。分析結果屬決策輔助，不作唯一依據。</div></div>',
         unsafe_allow_html=True,
     )
     st.download_button(
         label="下載目前排序 CSV",
-        data=ranked_df.to_csv(index=False).encode("utf-8-sig"),
+        data=ranked_df.drop(columns=[c for c in ranked_df.columns if c.endswith("_percentile")])
+        .to_csv(index=False)
+        .encode("utf-8-sig"),
         file_name="livability_ranking.csv",
         mime="text/csv",
     )
@@ -827,20 +953,23 @@ def render_export(ranked_df: pd.DataFrame) -> None:
 def run_app() -> None:
     st.set_page_config(page_title="Taiwan Livability AI Platform", page_icon="🏙️", layout="wide")
     inject_styles()
-    render_hero()
+    regions = load_all_regions()
+    render_hero(regions)
     render_steps()
 
+    county = render_county_selector(regions)
     weights = render_sidebar()
-    ranked_df = calculate_livability_score(load_regions(), weights)
+    county_regions = regions[regions["county"] == county].reset_index(drop=True)
+    ranked_df = calculate_livability_score(county_regions, weights)
     render_metrics(ranked_df)
     render_section_nav()
 
-    queried_region = render_address_search(ranked_df)
-    render_section_banner("Overview", "區域地圖總覽", "從地圖、點位大小與分數排行一起判讀目前示範資料的空間分布。")
+    queried_region = render_address_search(ranked_df, regions)
+    render_section_banner("Overview", "區域地圖總覽", "從地圖、點位大小與分數排行一起判讀各區域的空間分布。")
     render_map(ranked_df, queried_region)
     render_rankings(ranked_df)
 
-    render_section_banner("Insight", "AI 與單區分析", "這裡集中展示單一區域的加權拆解、摘要判讀與 AI 建議。")
+    render_section_banner("Insight", "AI 與單區分析", "這裡集中呈現單一區域的加權拆解、摘要判讀與 AI 建議。")
     left, right = st.columns([1.1, 0.9])
     with left:
         render_region_analysis(ranked_df, weights, queried_region)
