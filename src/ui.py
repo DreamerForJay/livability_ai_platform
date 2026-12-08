@@ -463,7 +463,7 @@ def render_hero() -> None:
         <div class="hero">
             <div class="hero-meta">
                 <span class="hero-kicker">AI 決策儀表板</span>
-                <span class="hero-kicker">Taichung Demo Dataset</span>
+                <span class="hero-kicker">台中市示範資料</span>
             </div>
             <h1>臺灣宜居地智慧分析平台</h1>
             <p>
@@ -505,7 +505,7 @@ def render_steps() -> None:
             <div class="step-card">
                 <div class="step-index">Step 4</div>
                 <div class="step-title">建議</div>
-                <div class="panel-copy">輸出適用族群、風險提示與簡報可用結論。</div>
+                <div class="panel-copy">輸出適用族群、風險提示與決策建議。</div>
             </div>
         </div>
         """,
@@ -531,7 +531,7 @@ def render_metrics(ranked_df: pd.DataFrame) -> None:
                 <div class="metric-icon">📈</div>
                 <div class="stat-label">最高分</div>
                 <div class="stat-value">{top_region["livability_score"]}</div>
-                <div class="stat-subtext">作為首頁主展示案例</div>
+                <div class="stat-subtext">目前權重下的最高綜合分數</div>
             </div>
             <div class="stat-card">
                 <div class="metric-icon">🛡️</div>
@@ -559,7 +559,7 @@ def render_section_nav() -> None:
             <div class="section-nav-card">
                 <div class="section-nav-label">Overview</div>
                 <div class="section-nav-title">總覽地圖</div>
-                <div class="section-nav-copy">先看分數分布、地圖熱點與整體排行，快速掌握示範區域差異。</div>
+                <div class="section-nav-copy">先看分數分布、地圖熱點與整體排行，快速掌握各區域差異。</div>
             </div>
             <div class="section-nav-card">
                 <div class="section-nav-label">Insight</div>
@@ -658,7 +658,7 @@ def render_address_search(ranked_df: pd.DataFrame) -> str | None:
 
     match = resolve_address(query, ranked_df)
     if not match:
-        st.warning("目前無法精準比對該地址，請先輸入台中市行政區或頁面提供的示範地標。")
+        st.warning("目前無法精準比對該地址，請輸入台中市行政區名稱，或參考上方的建議查詢。")
         st.markdown("</div>", unsafe_allow_html=True)
         return None
 
@@ -694,7 +694,7 @@ def render_address_search(ranked_df: pd.DataFrame) -> str | None:
     with right:
         st.markdown('<div class="card">', unsafe_allow_html=True)
         st.markdown('<div class="panel-title">決策建議</div>', unsafe_allow_html=True)
-        st.markdown('<div class="panel-copy">以下建議可作為租屋、家庭居住或商業設點的簡報話術。</div>', unsafe_allow_html=True)
+        st.markdown('<div class="panel-copy">依各項分數判斷適合的租屋、家庭居住或商業設點情境，供決策參考。</div>', unsafe_allow_html=True)
         st.markdown("**適用情境建議**")
         for item in persona_recommendations(selected_row):
             st.write(f"- {item}")
@@ -772,7 +772,7 @@ def render_region_analysis(ranked_df: pd.DataFrame, weights: dict[str, float], d
 
 def render_compare(ranked_df: pd.DataFrame) -> None:
     st.markdown('<div class="section-title">多區域比較</div>', unsafe_allow_html=True)
-    st.markdown('<div class="hint">建議展示 2 到 3 個區域，最容易說清楚不同指標的取捨。</div>', unsafe_allow_html=True)
+    st.markdown('<div class="hint">選擇 2 到 3 個區域，比較各指標的強弱與取捨。</div>', unsafe_allow_html=True)
     options = ranked_df["region_name"].tolist()
     selected = st.multiselect("選擇 2 至 3 個區域比較", options=options, default=options[:2], max_selections=3)
     compare_df = ranked_df[ranked_df["region_name"].isin(selected)].copy()
@@ -813,7 +813,7 @@ def render_compare(ranked_df: pd.DataFrame) -> None:
 def render_export(ranked_df: pd.DataFrame) -> None:
     st.markdown('<div class="section-title">匯出與可信度說明</div>', unsafe_allow_html=True)
     st.markdown(
-        '<div class="card"><div class="panel-title">資料聲明</div><div class="panel-copy">資料來源目前為展示用示範資料，下一階段將以正式公開資料取代。分析結果屬決策輔助，不作唯一依據。</div></div>',
+        '<div class="card"><div class="panel-title">資料聲明</div><div class="panel-copy">目前使用的是示範資料，並非正式統計，之後將以正式公開資料取代。分析結果屬決策輔助，不作唯一依據。</div></div>',
         unsafe_allow_html=True,
     )
     st.download_button(
@@ -836,11 +836,11 @@ def run_app() -> None:
     render_section_nav()
 
     queried_region = render_address_search(ranked_df)
-    render_section_banner("Overview", "區域地圖總覽", "從地圖、點位大小與分數排行一起判讀目前示範資料的空間分布。")
+    render_section_banner("Overview", "區域地圖總覽", "從地圖、點位大小與分數排行一起判讀各區域的空間分布。")
     render_map(ranked_df, queried_region)
     render_rankings(ranked_df)
 
-    render_section_banner("Insight", "AI 與單區分析", "這裡集中展示單一區域的加權拆解、摘要判讀與 AI 建議。")
+    render_section_banner("Insight", "AI 與單區分析", "這裡集中呈現單一區域的加權拆解、摘要判讀與 AI 建議。")
     left, right = st.columns([1.1, 0.9])
     with left:
         render_region_analysis(ranked_df, weights, queried_region)

@@ -40,7 +40,7 @@ def generate_region_summary(row: pd.Series) -> str:
     return (
         f"{row['region_name']} 的綜合宜居分數為 {row['livability_score']}，屬於「{level}」等級。"
         f"主要優勢為 {strength_text}；需注意 {warning_text}。"
-        "若目標族群為學生租屋、一般家庭或中小型店面設點，這個區域具備不錯的展示價值。"
+        f"適用情境：{'、'.join(persona_recommendations(row))}。"
     )
 
 
@@ -55,7 +55,8 @@ def answer_question(question: str, ranked_df: pd.DataFrame) -> str:
     if "最佳" in question or "最適合" in question or "推薦" in question:
         return (
             f"目前最推薦的區域是 {top['region_name']}，綜合分數 {top['livability_score']}。"
-            f"它在生活機能、交通與公共服務表現較完整，適合拿來做主要示範案例。"
+            "它在生活機能、交通與公共服務表現較完整，可列為優先考慮的區域；"
+            "實際選擇仍建議依自己的需求調整各指標權重。"
         )
 
     if "風險" in question or "安全" in question:
@@ -67,7 +68,7 @@ def answer_question(question: str, ranked_df: pd.DataFrame) -> str:
 
     return (
         f"依目前資料，整體表現最好的是 {top['region_name']}，最低的是 {bottom['region_name']}。"
-        "如果你要 Demo，建議比較前兩名與後兩名，最容易把差異說清楚。"
+        "可以直接比較排名前後的區域，查看生活機能、交通與風險等指標的差異。"
     )
 
 
@@ -111,8 +112,34 @@ def compare_regions(compare_df: pd.DataFrame) -> str:
         return "請先選擇要比較的區域。"
 
     top = compare_df.sort_values("livability_score", ascending=False).iloc[0]
+    if len(compare_df) < 2:
+        return f"{top['region_name']} 的綜合分數為 {top['livability_score']}，請再選擇至少一個區域進行比較。"
     weakest = compare_df.sort_values("livability_score").iloc[0]
     return (
         f"在目前比較組合中，{top['region_name']} 整體表現最佳，綜合分數 {top['livability_score']}；"
-        f"{weakest['region_name']} 相對需要更多條件補強。建議簡報時聚焦生活機能、交通便利與風險分數三個差異最大的面向。"
+        f"{weakest['region_name']} 相對需要更多條件補強。{_largest_gap_text(compare_df)}"
     )
+
+
+INDICATOR_LABELS = {
+    "air_quality_score": "空氣品質",
+    "facility_score": "生活機能",
+    "transport_score": "交通便利",
+    "public_service_score": "公共服務",
+    "risk_score": "風險",
+}
+
+
+def _largest_gap_text(compare_df: pd.DataFrame, limit: int = 3) -> str:
+    if len(compare_df) < 2:
+        return ""
+    gaps = {
+        column: float(compare_df[column].max() - compare_df[column].min())
+        for column in INDICATOR_LABELS
+        if column in compare_df.columns
+    }
+    ranked = [column for column, gap in sorted(gaps.items(), key=lambda item: item[1], reverse=True) if gap > 0]
+    if not ranked:
+        return "各項指標表現接近。"
+    names = "、".join(INDICATOR_LABELS[column] for column in ranked[:limit])
+    return f"各區差異最大的指標是{names}，選擇時可優先比較這幾項。"
