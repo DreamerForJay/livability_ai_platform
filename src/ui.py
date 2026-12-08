@@ -53,6 +53,7 @@ def inject_styles() -> None:
             --accent: #16324f;
             --badge-bg: #e9f4ee;
             --badge-text: #165b47;
+            --nav-bg: linear-gradient(135deg, rgba(255, 255, 255, 0.86) 0%, rgba(238, 246, 250, 0.82) 100%);
         }
         @media (prefers-color-scheme: dark) {
             :root {
@@ -67,6 +68,7 @@ def inject_styles() -> None:
                 --accent: #d9ecff;
                 --badge-bg: rgba(56, 101, 86, 0.40);
                 --badge-text: #d9f7ea;
+                --nav-bg: linear-gradient(135deg, rgba(17, 31, 46, 0.92) 0%, rgba(13, 23, 35, 0.88) 100%);
             }
         }
         .stApp {
@@ -342,7 +344,7 @@ def inject_styles() -> None:
             margin: 1rem 0 1.15rem 0;
         }
         .section-nav-card {
-            background: linear-gradient(135deg, rgba(255, 255, 255, 0.86) 0%, rgba(238, 246, 250, 0.82) 100%);
+            background: var(--nav-bg);
             border: 1px solid var(--card-border);
             border-radius: 20px;
             padding: 1rem 1.05rem;
@@ -395,6 +397,31 @@ def inject_styles() -> None:
             color: var(--text-muted) !important;
             line-height: 1.6;
             margin-bottom: 0;
+        }
+        /* Text on fixed dark surfaces stays white in light and dark mode.
+           Needed because `.stApp div/span/h1` above gives every element the theme text colour. */
+        .stApp .hero, .stApp .hero *,
+        .stApp .result-hero, .stApp .result-hero *,
+        .stApp .stButton button, .stApp .stButton button *,
+        .stApp .stDownloadButton button, .stApp .stDownloadButton button * {
+            color: #ffffff !important;
+        }
+        .stApp .result-hero .weight-meta {
+            color: #e8f0f7 !important;
+        }
+        /* Sidebar has a fixed dark background: inputs get a translucent dark fill for white text. */
+        [data-testid="stSidebar"] div[data-baseweb="select"] > div {
+            background: rgba(255, 255, 255, 0.12) !important;
+            border: 1px solid rgba(255, 255, 255, 0.32) !important;
+        }
+        [data-testid="stSidebar"] [data-testid="stCaptionContainer"],
+        [data-testid="stSidebar"] [data-testid="stCaptionContainer"] * {
+            color: #dce6f0 !important;
+            opacity: 1 !important;
+        }
+        /* Map attribution sits on a white box in both modes. */
+        .stApp .maplibregl-ctrl-attrib, .stApp .maplibregl-ctrl-attrib * {
+            color: #1f2937 !important;
         }
         @media (max-width: 980px) {
             .stat-grid {
@@ -810,6 +837,7 @@ def render_compare(ranked_df: pd.DataFrame) -> None:
         color_discrete_sequence=["#1d4e89", "#2a9d8f", "#e76f51"],
     )
     fig.update_layout(height=430, margin=dict(l=20, r=20, t=20, b=20))
+    fig.update_polars(radialaxis=dict(tickfont=dict(color="#8a9bb0")))
     st.plotly_chart(fig, width="stretch")
     st.markdown(
         f'<div class="card"><div class="panel-title">比較結論</div><div class="panel-copy">{compare_regions(compare_df)}</div></div>',

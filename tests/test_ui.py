@@ -67,3 +67,26 @@ def test_sidebar_weight_total_is_chinese(app):
     captions = [caption.value for caption in app.sidebar.caption]
     assert any(caption.startswith("權重總和") for caption in captions)
     assert not [caption for caption in captions if "Total weight" in caption]
+
+
+def _injected_css(app):
+    styles = [m.value for m in app.markdown if "<style>" in m.value]
+    assert len(styles) == 1
+    return styles[0]
+
+
+def test_dark_surfaces_force_white_text(app):
+    # B-05: `.stApp div/span/h1` gives every element the theme text colour, which made
+    # text on the fixed dark hero / result card / buttons unreadable in light mode.
+    css = _injected_css(app)
+    rule = css.split(".stApp .hero, .stApp .hero *", 1)[1].split("}", 1)[0]
+    for selector in (".stApp .result-hero *", ".stApp .stDownloadButton button *"):
+        assert selector in rule
+    assert "color: #ffffff !important" in rule
+
+
+def test_section_nav_background_follows_color_scheme(app):
+    css = _injected_css(app)
+    dark_block = css.split("@media (prefers-color-scheme: dark)", 1)[1].split("}\n        }", 1)[0]
+    assert "--nav-bg:" in dark_block
+    assert "background: var(--nav-bg);" in css
