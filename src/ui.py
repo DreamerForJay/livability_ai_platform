@@ -109,7 +109,7 @@ def inject_styles() -> None:
             border: 1px solid rgba(255, 255, 255, 0.16);
             font-size: 0.9rem;
         }
-        .card {
+        .card, div[class*="st-key-card-"] {
             background: var(--card-bg);
             border: 1px solid var(--card-border);
             border-radius: 20px;
@@ -266,7 +266,7 @@ def inject_styles() -> None:
             font-size: 0.84rem;
             margin-top: 0.3rem;
         }
-        .search-shell {
+        .search-shell, .st-key-search-shell {
             background: var(--card-bg);
             border: 1px solid var(--card-border);
             border-radius: 22px;
@@ -641,11 +641,15 @@ def render_map(df: pd.DataFrame, focus_region: str | None = None) -> None:
 
 
 def render_address_search(ranked_df: pd.DataFrame) -> str | None:
+    with st.container(key="search-shell"):
+        return _render_address_search_body(ranked_df)
+
+
+def _render_address_search_body(ranked_df: pd.DataFrame) -> str | None:
     st.markdown(
         """
-        <div class="search-shell">
-            <div class="search-title">搜尋與定位</div>
-            <div class="search-copy">可輸入行政區、地標或常見地址關鍵字，例如：逢甲夜市、草悟道、台中火車站、台中市西屯區。</div>
+        <div class="search-title">搜尋與定位</div>
+        <div class="search-copy">可輸入行政區、地標或常見地址關鍵字，例如：逢甲夜市、草悟道、台中火車站、台中市西屯區。</div>
         """,
         unsafe_allow_html=True,
     )
@@ -659,7 +663,6 @@ def render_address_search(ranked_df: pd.DataFrame) -> str | None:
     match = resolve_address(query, ranked_df)
     if not match:
         st.warning("目前無法精準比對該地址，請輸入台中市行政區名稱，或參考上方的建議查詢。")
-        st.markdown("</div>", unsafe_allow_html=True)
         return None
 
     selected_row = ranked_df[ranked_df["region_name"] == match.region_name].iloc[0]
@@ -683,16 +686,13 @@ def render_address_search(ranked_df: pd.DataFrame) -> str | None:
     )
 
     left, right = st.columns([1, 1])
-    with left:
-        st.markdown('<div class="card">', unsafe_allow_html=True)
+    with left, st.container(key="card-location"):
         st.markdown('<div class="panel-title">定位結果</div>', unsafe_allow_html=True)
         st.markdown('<div class="panel-copy">系統已將輸入內容映射到對應行政區，並產生可解釋的區域判讀。</div>', unsafe_allow_html=True)
         st.metric("對應區域", selected_row["region_name"])
         st.metric("綜合宜居分數", selected_row["livability_score"])
         st.write(generate_region_summary(selected_row))
-        st.markdown("</div>", unsafe_allow_html=True)
-    with right:
-        st.markdown('<div class="card">', unsafe_allow_html=True)
+    with right, st.container(key="card-decision"):
         st.markdown('<div class="panel-title">決策建議</div>', unsafe_allow_html=True)
         st.markdown('<div class="panel-copy">依各項分數判斷適合的租屋、家庭居住或商業設點情境，供決策參考。</div>', unsafe_allow_html=True)
         st.markdown("**適用情境建議**")
@@ -701,9 +701,7 @@ def render_address_search(ranked_df: pd.DataFrame) -> str | None:
         st.markdown("**判讀標籤**")
         badges = "".join([f'<span class="badge">{badge}</span>' for badge in score_badges(selected_row)])
         st.markdown(badges, unsafe_allow_html=True)
-        st.markdown("</div>", unsafe_allow_html=True)
 
-    st.markdown("</div>", unsafe_allow_html=True)
     return selected_row["region_name"]
 
 
@@ -758,14 +756,12 @@ def render_region_analysis(ranked_df: pd.DataFrame, weights: dict[str, float], d
     selected_row = ranked_df[ranked_df["region_name"] == region_name].iloc[0]
 
     left, right = st.columns([0.95, 1.05])
-    with left:
-        st.markdown('<div class="card">', unsafe_allow_html=True)
+    with left, st.container(key="card-region-analysis"):
         st.metric("綜合宜居分數", selected_row["livability_score"])
         st.write(generate_region_summary(selected_row))
         st.markdown("**適合對象**")
         for item in persona_recommendations(selected_row):
             st.write(f"- {item}")
-        st.markdown("</div>", unsafe_allow_html=True)
     with right:
         render_breakdown(selected_row, weights)
 
