@@ -4,7 +4,14 @@ import pandas as pd
 import pytest
 
 from src.scoring import calculate_livability_score
-from src.summary import answer_question, compare_regions, generate_region_summary
+from src.summary import (
+    answer_question,
+    classify_level,
+    compare_regions,
+    generate_region_summary,
+    persona_recommendations,
+    score_badges,
+)
 
 PRESENTER_TERMS = re.compile(r"展示|簡報|Demo|demo|示範案例|話術")
 
@@ -55,3 +62,44 @@ def test_compare_regions_identical_scores():
 
 def test_compare_regions_empty():
     assert compare_regions(pd.DataFrame()) == "請先選擇要比較的區域。"
+
+
+@pytest.mark.parametrize(
+    ("score", "level"),
+    [(85, "非常適合"), (84.99, "適合"), (78, "適合"), (70, "可考慮"), (69.99, "需審慎評估")],
+)
+def test_classify_level_boundaries(score, level):
+    assert classify_level(score) == level
+
+
+def _row(**overrides):
+    base = {"air_quality_score": 70, "facility_score": 70, "transport_score": 70,
+            "public_service_score": 70, "risk_score": 35}
+    return pd.Series(base | overrides)
+
+
+def test_persona_recommendations_all_match():
+    row = _row(air_quality_score=85, facility_score=90, transport_score=90, public_service_score=90, risk_score=20)
+    assert persona_recommendations(row) == [
+        "適合學生租屋與通勤族",
+        "適合家庭居住與親子生活",
+        "適合小型商業設點",
+        "適合長期居住規劃",
+    ]
+
+
+def test_persona_recommendations_fallback():
+    assert persona_recommendations(_row()) == ["較適合作為過渡型或條件型選址"]
+
+
+@pytest.mark.parametrize(
+    ("overrides", "expected"),
+    [
+        ({"facility_score": 85, "transport_score": 85, "public_service_score": 85, "risk_score": 30},
+         ["高機能", "高交通便利", "公共資源完整", "低風險"]),
+        ({"risk_score": 40}, ["需注意風險"]),
+        ({}, []),
+    ],
+)
+def test_score_badges(overrides, expected):
+    assert score_badges(_row(**overrides)) == expected

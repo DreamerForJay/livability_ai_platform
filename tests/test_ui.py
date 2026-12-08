@@ -90,3 +90,24 @@ def test_section_nav_background_follows_color_scheme(app):
     dark_block = css.split("@media (prefers-color-scheme: dark)", 1)[1].split("}\n        }", 1)[0]
     assert "--nav-bg:" in dark_block
     assert "background: var(--nav-bg);" in css
+
+
+def test_app_runs_without_exception(app):
+    # Smoke test: the fixture already asserts no exception; also check the page rendered content.
+    assert not app.exception
+    assert app.markdown and app.dataframe
+
+
+def test_app_handles_search_alias_missing_from_data(tmp_path, monkeypatch):
+    # Default search 逢甲夜市 maps to 台中市西屯區; the page must not crash if that region is absent.
+    import pandas as pd
+
+    import src.data_loader
+
+    path = tmp_path / "regions.csv"
+    df = pd.read_csv(src.data_loader.DATA_PATH)
+    df[df["region_name"] != "台中市西屯區"].to_csv(path, index=False)
+    monkeypatch.setattr(src.data_loader, "DATA_PATH", path)
+    at = AppTest.from_file("app.py", default_timeout=60).run()
+    assert not at.exception
+    assert any("無法精準比對" in w.value for w in at.warning)

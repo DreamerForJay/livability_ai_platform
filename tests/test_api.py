@@ -1,26 +1,149 @@
+"""API tests run against a small fixture CSV, not data/processed/ (T-01)."""
+
+import pandas as pd
+import pytest
 from fastapi.testclient import TestClient
 
+import src.data_loader
 from src.api.app import app
+from src.config import DEFAULT_WEIGHTS
+
+# Default-weight ranking: 北屯 88.5 > 大里 75.5 > 西屯 60.5. Lowest risk is 大里.
+# 大里區 is not in the demo CSV, so these tests break if the app ignores the fixture.
+FIXTURE_ROWS = [
+    ("TST-001", "台中市西屯區", 50, 70, 70, 60, 50, 24.18, 120.64, 231000),
+    ("TST-002", "台中市北屯區", 90, 90, 90, 90, 20, 24.18, 120.72, 300000),
+    ("TST-003", "台中市大里區", 95, 60, 60, 70, 5, 24.10, 120.68, 210000),
+]
+COLUMNS = [
+    "region_id", "region_name", "air_quality_score", "facility_score", "transport_score",
+    "public_service_score", "risk_score", "latitude", "longitude", "population",
+]
 
 
-client = TestClient(app)
+@pytest.fixture
+def client(tmp_path, monkeypatch):
+    path = tmp_path / "regions.csv"
+    pd.DataFrame(FIXTURE_ROWS, columns=COLUMNS).to_csv(path, index=False)
+    monkeypatch.setattr(src.data_loader, "DATA_PATH", path)
+    return TestClient(app)
 
 
-def test_health():
+def names(payload):
+    return [item["region_name"] for item in payload["items"]]
+
+
+def test_health(client):
     response = client.get("/health")
     assert response.status_code == 200
     assert response.json()["status"] == "ok"
 
 
-def test_regions():
+def test_metadata(client):
+    response = client.get("/metadata")
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["city"] == "台中市"
+    assert {"data_status", "current_sources", "next_sources"} <= payload.keys()
+
+
+def test_regions_ranked_with_default_weights(client):
     response = client.get("/regions")
     assert response.status_code == 200
     payload = response.json()
-    assert payload["items"]
-    assert payload["items"][0]["region_name"] == "台中市西屯區"
+    assert names(payload) == ["台中市北屯區", "台中市大里區", "台中市西屯區"]
+    assert payload["weights"] == DEFAULT_WEIGHTS
+    top = payload["items"][0]
+    assert top["livability_score"] == 88.5
+    assert top["population"] == 300000
+    assert top["summary_text"] and top["recommendations"]
 
 
-def test_resolve():
+def test_score_uses_custom_weights(client):
+    weights = {key: 0.0 for key in DEFAULT_WEIGHTS} | {"air_quality_score": 1.0}
+    response = client.post("/score", json=weights)
+    assert response.status_code == 200
+    payload = response.json()
+    assert names(payload) == ["台中市大里區", "台中市北屯區", "台中市西屯區"]
+    assert payload["items"][0]["livability_score"] == 95.0
+    assert payload["weights"] == weights
+
+
+def test_score_rejects_negative_weight(client):
+    response = client.post("/score", json={"air_quality_score": -1})
+    assert response.status_code == 422
+
+
+@pytest.mark.parametrize("identifier", ["TST-003", "台中市大里區"])
+def test_region_detail_by_id_or_name(client, identifier):
+    response = client.get(f"/regions/{identifier}")
+    assert response.status_code == 200
+    assert response.json()["region_id"] == "TST-003"
+
+
+def test_region_detail_not_found(client):
+    response = client.get("/regions/NOPE")
+    assert response.status_code == 404
+
+
+def test_resolve_by_district_keyword(client):
+    response = client.post("/resolve", json={"query": "台中市大里區中興路"})
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["region_name"] == "台中市大里區"
+    assert payload["matched_by"] == "行政區關鍵字"
+    assert payload["region"]["region_id"] == "TST-003"
+
+
+def test_resolve_by_landmark_alias(client):
     response = client.post("/resolve", json={"query": "逢甲夜市"})
     assert response.status_code == 200
-    assert response.json()["region_name"] == "台中市西屯區"
+    payload = response.json()
+    assert payload["region_name"] == "台中市西屯區"
+    assert payload["matched_by"] == "地標別名：逢甲夜市"
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "未知地址",
+        # alias exists (台中公園 -> 台中市中區) but the region is not in the data
+        "台中公園",
+    ],
+)
+def test_resolve_not_found(client, query):
+    response = client.post("/resolve", json={"query": query})
+    assert response.status_code == 404
+
+
+def test_ask_recommendation(client):
+    response = client.post("/ask", json={"question": "最推薦哪一區？"})
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["recommended_region"] == "台中市北屯區"
+    assert "台中市北屯區" in payload["answer"]
+
+
+def test_ask_risk_names_safest_region(client):
+    response = client.post("/ask", json={"question": "哪區最安全？"})
+    assert response.status_code == 200
+    assert "台中市大里區" in response.json()["answer"]
+
+
+def test_ask_recommended_region_follows_weights(client):
+    weights = {key: 0.0 for key in DEFAULT_WEIGHTS} | {"air_quality_score": 1.0}
+    response = client.post("/ask", json={"question": "推薦哪裡？", "weights": weights})
+    assert response.status_code == 200
+    assert response.json()["recommended_region"] == "台中市大里區"
+
+
+def test_ask_requires_question(client):
+    response = client.post("/ask", json={})
+    assert response.status_code == 422
+
+
+def test_demo_flow(client):
+    response = client.get("/demo-flow")
+    assert response.status_code == 200
+    steps = response.json()["steps"]
+    assert steps and all(step["title"] and step["instruction"] for step in steps)

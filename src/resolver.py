@@ -43,7 +43,8 @@ def resolve_address(query: str, df: pd.DataFrame) -> AddressMatch | None:
             return AddressMatch(cleaned, region_name, "高", "行政區關鍵字")
 
     for alias, region_name in ADDRESS_ALIASES.items():
-        if alias in cleaned:
+        # Skip aliases whose region is missing from the data, so callers never get an unknown region.
+        if alias in cleaned and region_name in region_names:
             return AddressMatch(cleaned, region_name, "中", f"地標別名：{alias}")
 
     return None

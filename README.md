@@ -274,8 +274,12 @@ pip install -r requirements.txt
 └─ tests/
    ├─ conftest.py
    ├─ test_api.py
+   ├─ test_data.py
+   ├─ test_geocoding.py
    ├─ test_resolver.py
-   └─ test_scoring.py
+   ├─ test_scoring.py
+   ├─ test_summary.py
+   └─ test_ui.py
 ```
 
 ## 十四、測試與 GitHub 驗證
