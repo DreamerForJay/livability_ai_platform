@@ -41,7 +41,7 @@ pip install -r requirements-pipeline.txt
 python -m src.data_pipeline.fetch
 python -m src.data_pipeline.build
 
-# 測試（pytest 不在 requirements.txt，需另外安裝，見 D-03）
-pip install -r requirements.txt pytest
+# 測試（requirements-dev.txt = requirements.txt + pytest）
+pip install -r requirements-dev.txt
 python -m pytest tests -q
 ```

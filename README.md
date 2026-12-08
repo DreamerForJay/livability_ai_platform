@@ -290,6 +290,7 @@ pip install -r requirements.txt
 本地執行：
 
 ```bash
+pip install -r requirements-dev.txt
 python -m pytest tests -q
 ```
 
