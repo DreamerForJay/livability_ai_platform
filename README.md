@@ -45,7 +45,7 @@
 
 ### 2.5 地址與地標查詢
 
-使用者可直接輸入行政區、地標或常見地址關鍵字，例如逢甲夜市、草悟道、台中火車站與台中市西屯區，系統會自動對應至分析區域並回傳宜居評估結果。
+使用者可直接輸入行政區、地標或常見地址關鍵字，例如逢甲夜市、草悟道、台中火車站與台中市西屯區，系統會自動對應至分析區域並回傳宜居評估結果。輸入其他縣市的行政區（例如台北市大安區、竹北）時，會自動切換到該縣市。
 
 ### 3. 區域比較
 
@@ -96,7 +96,7 @@
 - 專案規格書
 - 專案程式骨架
 - FastAPI 後端 API
-- 台中市 29 區開放資料集（`F-01`）
+- 全台 22 縣市、368 個鄉鎮市區開放資料集（`F-01`、`F-06`），分數在同一縣市內比較
 - 宜居度評分模組
 - AI 摘要與問答雛形
 - Streamlit 展示介面
@@ -148,11 +148,12 @@ pip install -r requirements.txt
 
 - `GET /health`：健康檢查
 - `GET /metadata`：資料狀態與來源規劃
-- `GET /regions`：取得預設權重下的區域排行
+- `GET /counties`：可查詢的縣市與各縣市行政區數
+- `GET /regions`：取得預設權重下的區域排行（`?county=台北市` 指定縣市，未填為台中市）
 - `GET /regions/{identifier}`：取得單一區域詳細資訊
-- `POST /score`：依自訂權重重新計算排行
-- `POST /resolve`：解析地址 / 地標到對應區域
-- `POST /ask`：AI 問答
+- `POST /score`：依自訂權重重新計算排行（同樣可加 `?county=`）
+- `POST /resolve`：解析地址 / 地標到對應區域（可帶 `county` 指定優先搜尋的縣市）
+- `POST /ask`：AI 問答（可帶 `county`）
 - `GET /demo-flow`：評審展示建議流程
 
 ## 十一、真實 geocoding 與開放資料接入指引
@@ -191,7 +192,7 @@ pip install -r requirements.txt
 
 ### 2. 串接正式開放資料
 
-已完成。`src/data_pipeline/` 下載政府開放資料、只保留台中市的部分存到 `data/raw/`，再計算 29 區的 5 項分數輸出到 `data/processed/regions.csv`，由 `src/data_loader.py` 讀取。來源、計算方式與重新產生資料的指令見 `docs/06_資料來源與計算方式.md`。空氣品質與交通需要環境部與 TDX 的 API 金鑰，放在專案根目錄的 `.env`。
+已完成。`src/data_pipeline/` 下載全台政府開放資料存到 `data/raw/`，再計算 368 個鄉鎮市區的 5 項分數（在同一縣市內比較）輸出到 `data/processed/regions.csv`，由 `src/data_loader.py` 讀取。來源、計算方式與重新產生資料的指令見 `docs/06_資料來源與計算方式.md`。空氣品質與交通需要環境部與 TDX 的 API 金鑰，放在專案根目錄的 `.env`。
 
 ### 3. API 與前端整合
 

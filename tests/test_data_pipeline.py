@@ -11,32 +11,59 @@ from src.data_pipeline.common import (
     PROCESSED_DIR,
     RAW_DIR,
     assign_points,
+    display_county,
+    district_centre,
     load_env,
-    match_district,
+    match_town,
+    normalize_text,
     polygon_area_centroid,
     rings_to_multipolygon,
     simplify_geojson,
     simplify_ring,
+    town_index,
 )
 
-DISTRICTS = ["中區", "東區", "東勢區", "西屯區"]
+TOWNS = town_index(
+    [
+        ("臺中市", "中區", "66000010"),
+        ("臺中市", "東區", "66000020"),
+        ("臺中市", "東勢區", "66000100"),
+        ("臺中市", "西屯區", "66000060"),
+        ("臺中市", "大安區", "66000220"),
+        ("臺北市", "大安區", "63000030"),
+        ("新竹市", "東區", "10018010"),
+        ("彰化縣", "彰化市", "10007010"),
+    ]
+)
 
 
 @pytest.mark.parametrize(
     ("address", "expected"),
     [
-        ("臺中市西屯區台灣大道三段99號", "西屯區"),
-        ("台中市西屯區福星路", "西屯區"),
-        ("臺中市東勢區豐勢路１２３號", "東勢區"),
-        ("臺中市東區自由路", "東區"),
-        ("臺中市中區三民路", "中區"),
-        ("彰化縣彰化市中山路", None),
+        ("臺中市西屯區台灣大道三段99號", "66000060"),
+        ("台中市西屯區福星路", "66000060"),
+        ("407臺中市西屯區福星路", "66000060"),  # leading postal code
+        ("臺中市東勢區豐勢路１２３號", "66000100"),
+        ("臺中市東區自由路", "66000020"),
+        ("臺中市中區三民路", "66000010"),
+        # the same district name in different counties maps to different towns
+        ("台北市大安區忠孝東路", "63000030"),
+        ("臺中市大安區中山南路", "66000220"),
+        ("新竹市東區光復路", "10018010"),
+        ("彰化縣彰化市中山路", "10007010"),
         ("臺中市大里區中興路", None),  # not in the given list
+        ("臺中縣大里市中興路", None),  # pre-2010 county name
         (None, None),
     ],
 )
-def test_match_district(address, expected):
-    assert match_district(address, DISTRICTS) == expected
+def test_match_town(address, expected):
+    assert match_town(address, TOWNS) == expected
+
+
+def test_county_spelling():
+    assert normalize_text("台北市大安區") == "臺北市大安區"
+    assert normalize_text("台東縣台東市") == "臺東縣台東市"  # only county names are unified
+    assert display_county("臺中市") == "台中市"
 
 
 def test_polygon_area_centroid_with_hole():
@@ -51,6 +78,21 @@ def test_polygon_area_centroid_with_hole():
     assert lon > 120.05 and lat > 24.05  # centroid moves away from the hole
 
 
+def test_district_centre_stays_inside_when_islands_pull_the_centroid_away():
+    # mainland 0.1° x 0.1° (clockwise) plus a larger island far to the south-west, like 旗津區 and 東沙
+    mainland = [(120.2, 22.6), (120.2, 22.7), (120.3, 22.7), (120.3, 22.6), (120.2, 22.6)]
+    island = [(116.6, 20.6), (116.6, 20.75), (116.75, 20.75), (116.75, 20.6), (116.6, 20.6)]
+    area, lon, lat = district_centre([mainland, island])
+    assert area == polygon_area_centroid([mainland, island])[0]  # area is unchanged
+    # the area-weighted centroid would be in the sea between them; the island is the larger polygon
+    assert (lon, lat) == pytest.approx((116.675, 20.675), abs=1e-3)
+
+
+def test_district_centre_keeps_the_centroid_when_it_is_inside():
+    square = [(120.0, 24.0), (120.0, 24.1), (120.1, 24.1), (120.1, 24.0), (120.0, 24.0)]
+    assert district_centre([square]) == polygon_area_centroid([square])
+
+
 def test_pm25_score_uses_absolute_scale():
     assert build.pm25_score(pd.Series([5.0, 20.0, 35.0, 2.0, 50.0])).tolist() == [100.0, 50.0, 0.0, 100.0, 0.0]
 
@@ -58,7 +100,7 @@ def test_pm25_score_uses_absolute_scale():
 def test_assign_points_handles_holes():
     outer = [[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]]
     hole = [[4, 4], [4, 6], [6, 6], [6, 4], [4, 4]]
-    features = [{"properties": {"district": "A"}, "geometry": {"coordinates": [[outer, hole]]}}]
+    features = [{"properties": {"town_code": "A"}, "geometry": {"coordinates": [[outer, hole]]}}]
     assert assign_points([1, 5, 11], [1, 5, 5], features) == ["A", None, None]
 
 
@@ -70,29 +112,38 @@ def test_min_max():
     assert build.min_max(pd.Series([0.0, 1.0, 3.0]), log=True).tolist() == [0.0, 50.0, 100.0]
 
 
+CENTRAL, HEPING, HSINCHU_EAST, HSINCHU_NORTH = "66000010", "66000290", "10018010", "10018020"
+
+
 @pytest.fixture
 def raw_dir(tmp_path):
     pd.DataFrame(
         [
-            {"town_code": "66000010", "district": "中區", "district_en": "Central", "area_km2": 1.0, "centroid_lat": 24.14, "centroid_lon": 120.68},
-            {"town_code": "66000290", "district": "和平區", "district_en": "Heping", "area_km2": 100.0, "centroid_lat": 24.28, "centroid_lon": 121.14},
+            {"town_code": CENTRAL, "county": "臺中市", "district": "中區", "district_en": "Central", "area_km2": 1.0, "centroid_lat": 24.14, "centroid_lon": 120.68},
+            {"town_code": HEPING, "county": "臺中市", "district": "和平區", "district_en": "Heping", "area_km2": 100.0, "centroid_lat": 24.28, "centroid_lon": 121.14},
+            # a second county: scores are scaled within each county
+            {"town_code": HSINCHU_EAST, "county": "新竹市", "district": "東區", "district_en": "East", "area_km2": 10.0, "centroid_lat": 24.80, "centroid_lon": 120.97},
+            {"town_code": HSINCHU_NORTH, "county": "新竹市", "district": "北區", "district_en": "North", "area_km2": 10.0, "centroid_lat": 24.82, "centroid_lon": 120.95},
         ]
     ).to_csv(tmp_path / "districts.csv", index=False)
-    pd.DataFrame({"district": ["中區", "中區", "和平區"], "people_total": [6000, 4000, 2000]}).to_csv(
-        tmp_path / "population.csv", index=False
+    pd.DataFrame(
+        {"town_code": [CENTRAL, CENTRAL, HEPING, HSINCHU_EAST, HSINCHU_NORTH], "people_total": [6000, 4000, 2000, 1000, 1000]}
+    ).to_csv(tmp_path / "population.csv", index=False)
+    # 新竹市: 東區 has 1 store per km2, 北區 2; both far fewer than 臺中市中區 (3 per km2)
+    pd.DataFrame({"town_code": [CENTRAL] * 3 + [HEPING] + [HSINCHU_EAST] * 10 + [HSINCHU_NORTH] * 20}).to_csv(
+        tmp_path / "convenience_stores.csv", index=False
     )
-    pd.DataFrame({"district": ["中區"] * 3 + ["和平區"]}).to_csv(tmp_path / "convenience_stores.csv", index=False)
     pd.DataFrame(
         {
             "特約類別": ["4", "4", "5", "4", "1"],
             "終止合約或歇業日期": ["", "20200101", "", "20991231", ""],
-            "district": ["中區", "中區", "中區", "和平區", "和平區"],
+            "town_code": [CENTRAL, CENTRAL, CENTRAL, HEPING, HEPING],
         }
     ).to_csv(tmp_path / "medical_institutions.csv", index=False)
-    pd.DataFrame({"district": ["和平區"] * 3}).to_csv(tmp_path / "debris_flow_streams.csv", index=False)
+    pd.DataFrame({"town_code": [HEPING] * 3}).to_csv(tmp_path / "debris_flow_streams.csv", index=False)
     with gzip.open(tmp_path / "traffic_accidents.csv.gz", "wt", encoding="utf-8") as f:
         pd.DataFrame(
-            {"發生日期": ["20260101", "20260102", "20260110"], "district": ["中區", "中區", "中區"]}
+            {"發生日期": ["20260101", "20260102", "20260110"], "town_code": [CENTRAL, CENTRAL, CENTRAL]}
         ).to_csv(f, index=False)
     # two 0.1° squares; 中區 around (120.65, 24.15), 和平區 around (121.15, 24.25)
     def square(lon, lat):
@@ -101,11 +152,11 @@ def raw_dir(tmp_path):
     geojson = {
         "type": "FeatureCollection",
         "features": [
-            {"type": "Feature", "properties": {"district": "中區"}, "geometry": {"type": "MultiPolygon", "coordinates": [square(120.6, 24.1)]}},
-            {"type": "Feature", "properties": {"district": "和平區"}, "geometry": {"type": "MultiPolygon", "coordinates": [square(121.1, 24.2)]}},
+            {"type": "Feature", "properties": {"town_code": CENTRAL}, "geometry": {"type": "MultiPolygon", "coordinates": [square(120.6, 24.1)]}},
+            {"type": "Feature", "properties": {"town_code": HEPING}, "geometry": {"type": "MultiPolygon", "coordinates": [square(121.1, 24.2)]}},
         ],
     }
-    (tmp_path / "districts.geojson").write_text(json.dumps(geojson), encoding="utf-8")
+    (tmp_path / "districts.geojson.gz").write_bytes(gzip.compress(json.dumps(geojson).encode("utf-8")))
     pd.DataFrame(
         [
             {"kind": "bus", "uid": "B1", "name": "a", "lon": 120.65, "lat": 24.15, "routes": 3},
@@ -138,7 +189,8 @@ def raw_dir(tmp_path):
 
 def test_compute_metrics(raw_dir):
     metrics, meta = build.compute_metrics(raw_dir)
-    central, heping = metrics.loc["中區"], metrics.loc["和平區"]
+    central, heping = metrics.loc[CENTRAL], metrics.loc[HEPING]
+    assert central["county"] == "臺中市" and central["district"] == "中區"
     assert central["population"] == 10000
     assert central["stores_per_km2"] == 3.0 and heping["stores_per_km2"] == 0.01
     # 中區: clinic closed in 2020 and the pharmacy (類別 5) are excluded; 和平區 keeps both
@@ -163,10 +215,13 @@ def test_compute_scores(raw_dir):
     scores = build.compute_scores(metrics)
     assert list(scores.columns) == build.OUTPUT_COLUMNS
     scores = scores.set_index("region_name")
+    assert scores.loc["台中市中區", "county"] == "台中市" and scores.loc["新竹市東區", "county"] == "新竹市"
     assert scores.loc["台中市中區", "facility_score"] == 100 and scores.loc["台中市和平區", "facility_score"] == 0
+    # min-max is within each county: 新竹市北區 has fewer stores than 台中市中區 but tops its own county
+    assert scores.loc["新竹市北區", "facility_score"] == 100 and scores.loc["新竹市東區", "facility_score"] == 0
     assert scores.loc["台中市和平區", "public_service_score"] == 100
     # 中區 tops accidents, 和平區 tops debris flows: each gets half of the risk score
-    assert scores["risk_score"].tolist() == [50.0, 50.0]
+    assert scores.loc[["台中市中區", "台中市和平區"], "risk_score"].tolist() == [50.0, 50.0]
     assert scores.loc["台中市中區", "region_id"] == "66000010"
     assert scores.loc["台中市中區", "transport_score"] == 100 and scores.loc["台中市和平區", "transport_score"] == 0
     assert scores.loc["台中市和平區", "air_quality_score"] > scores.loc["台中市中區", "air_quality_score"]
@@ -178,7 +233,7 @@ def test_committed_output_matches_raw_data():
     metrics, _ = build.compute_metrics()
     expected = build.compute_scores(metrics)
     committed = pd.read_csv(PROCESSED_DIR / "regions.csv", dtype={"region_id": str})
-    assert len(committed) == 29
+    assert committed["county"].nunique() == 22
     pd.testing.assert_frame_equal(committed, expected, check_dtype=False)
 
 
@@ -230,7 +285,7 @@ def test_simplify_geojson_drops_collapsed_polygons():
     assert len(out["features"][0]["geometry"]["coordinates"]) == 1
 
 
-@pytest.mark.skipif(not (RAW_DIR / "districts.geojson").exists(), reason="data/raw not fetched")
+@pytest.mark.skipif(not (RAW_DIR / "districts.geojson.gz").exists(), reason="data/raw not fetched")
 def test_committed_map_geojson_matches_raw_data():
     committed = json.loads((PROCESSED_DIR / "districts.geojson").read_text(encoding="utf-8"))
     assert committed == build.build_map_geojson()

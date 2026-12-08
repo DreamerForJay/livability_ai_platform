@@ -4,16 +4,35 @@ import pandas as pd
 
 import json
 
-from src.config import DATA_META_PATH, DEFAULT_WEIGHTS
-from src.data_loader import load_regions
-from src.resolver import resolve_address
+from src.config import DATA_META_PATH, DEFAULT_COUNTY, DEFAULT_WEIGHTS
+from src.data_loader import list_counties, load_all_regions, load_regions
+from src.resolver import county_of, resolve_address
 from src.scoring import calculate_livability_score, normalize_weights
 from src.summary import generate_region_summary, persona_recommendations, score_badges
 
 
-def load_ranked_regions(weights: dict[str, float] | None = None) -> pd.DataFrame:
+class UnknownCountyError(ValueError):
+    pass
+
+
+def check_county(county: str | None) -> str:
+    """The county to use (default 台中市); raises UnknownCountyError for a name not in the data."""
+    county = county or DEFAULT_COUNTY
+    if county not in list_counties():
+        raise UnknownCountyError(county)
+    return county
+
+
+def load_ranked_regions(weights: dict[str, float] | None = None, county: str | None = DEFAULT_COUNTY) -> pd.DataFrame:
+    """Districts of one county ranked among themselves; scores compare districts in the same county (F-06)."""
     selected = normalize_weights(weights or DEFAULT_WEIGHTS.copy())
-    return calculate_livability_score(load_regions(), selected)
+    return calculate_livability_score(load_regions(county), selected)
+
+
+def counties() -> list[dict[str, object]]:
+    df = load_all_regions()
+    sizes = df.groupby("county").size()
+    return [{"county": name, "regions": int(sizes[name])} for name in list_counties(df)]
 
 
 def serialize_region(row: pd.Series) -> dict[str, object]:
@@ -21,6 +40,7 @@ def serialize_region(row: pd.Series) -> dict[str, object]:
     return {
         "region_id": str(row["region_id"]),
         "region_name": str(row["region_name"]),
+        "county": str(row["county"]),
         "air_quality_score": float(row["air_quality_score"]),
         "facility_score": float(row["facility_score"]),
         "transport_score": float(row["transport_score"]),
@@ -36,24 +56,29 @@ def serialize_region(row: pd.Series) -> dict[str, object]:
     }
 
 
-def list_regions(weights: dict[str, float] | None = None) -> list[dict[str, object]]:
-    ranked = load_ranked_regions(weights)
+def list_regions(weights: dict[str, float] | None = None, county: str | None = DEFAULT_COUNTY) -> list[dict[str, object]]:
+    ranked = load_ranked_regions(weights, county)
     return [serialize_region(row) for _, row in ranked.iterrows()]
 
 
 def get_region(identifier: str, weights: dict[str, float] | None = None) -> dict[str, object] | None:
-    ranked = load_ranked_regions(weights)
-    matched = ranked[(ranked["region_id"] == identifier) | (ranked["region_name"] == identifier)]
-    if matched.empty:
+    """Look a region up by id or name in any county; it is ranked within its own county."""
+    regions = load_all_regions()
+    found = regions[(regions["region_id"] == identifier) | (regions["region_name"] == identifier)]
+    if found.empty:
         return None
-    return serialize_region(matched.iloc[0])
+    ranked = load_ranked_regions(weights, found.iloc[0]["county"])
+    return serialize_region(ranked[ranked["region_id"] == found.iloc[0]["region_id"]].iloc[0])
 
 
-def resolve_query(query: str, weights: dict[str, float] | None = None) -> dict[str, object] | None:
-    ranked = load_ranked_regions(weights)
-    match = resolve_address(query, ranked)
+def resolve_query(
+    query: str, weights: dict[str, float] | None = None, county: str | None = DEFAULT_COUNTY
+) -> dict[str, object] | None:
+    """Resolve within ``county`` first, then the whole country; the region is ranked within its own county."""
+    match = resolve_address(query, load_all_regions(), county)
     if not match:
         return None
+    ranked = load_ranked_regions(weights, county_of(match.region_name))
     matched = ranked[ranked["region_name"] == match.region_name]
     if matched.empty:
         return None
@@ -70,7 +95,9 @@ def metadata() -> dict[str, object]:
     meta = json.loads(DATA_META_PATH.read_text(encoding="utf-8")) if DATA_META_PATH.exists() else {}
     sources = meta.get("sources", {})
     return {
-        "city": "台中市",
+        "city": DEFAULT_COUNTY,
+        "default_county": DEFAULT_COUNTY,
+        "counties": list_counties(),
         "data_status": "open_data" if sources else "unknown",
         "current_sources": [
             {

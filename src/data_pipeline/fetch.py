@@ -1,4 +1,4 @@
-"""Download open data and keep the Taichung rows in data/raw/ (F-01 step 1).
+"""Download open data for all 22 counties into data/raw/ (F-01 step 1, nationwide since F-06).
 
 Usage: python -m src.data_pipeline.fetch [--only NAME ...]
 Needs network access and ``pyshp`` (see requirements-pipeline.txt).
@@ -6,8 +6,10 @@ Needs network access and ``pyshp`` (see requirements-pipeline.txt).
 from __future__ import annotations
 
 import argparse
+import gzip
 import io
 import json
+import time
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
@@ -16,13 +18,15 @@ import httpx
 import pandas as pd
 
 from src.data_pipeline.common import (
-    CITY,
     RAW_DIR,
-    match_district,
+    RAW_GEOJSON,
+    TownIndex,
+    district_centre,
+    match_town,
     normalize_text,
-    polygon_area_centroid,
     require_env,
     rings_to_multipolygon,
+    town_index,
 )
 
 DATA_GOV_API = "https://data.gov.tw/api/v2/rest/dataset/{}"
@@ -31,8 +35,6 @@ TIMEOUT = httpx.Timeout(300.0, connect=60.0)
 POPULATION_PERIOD = "11511"  # ROC year 115, month 11 (2026-11)
 ACCIDENT_YEAR = "115"  # 2026
 AIR_START, AIR_END = "2025-12-01", "2026-11-30"  # 12 months of hourly PM2.5
-# Taichung plus neighbouring counties, so edge districts have stations on every side.
-AIR_COUNTIES = {"臺中市", "彰化縣", "南投縣", "苗栗縣"}
 # Industrial and traffic stations measure local sources, not the general living environment.
 AIR_EXCLUDED_TYPES = {"工業站", "交通站"}
 
@@ -91,7 +93,7 @@ SOURCES: dict[str, dict[str, str]] = {
         "file": "air_pm25_hourly.csv.gz",
     },
     "transit": {
-        "title": "公車站位（臺中市）、臺鐵車站、臺中捷運車站、高鐵車站",
+        "title": "公車站位（22 縣市市區公車）、臺鐵車站、高鐵車站、各捷運與輕軌車站",
         "publisher": "交通部 TDX 運輸資料流通服務",
         "dataset": "https://tdx.transportdata.tw/",
         "file": "transit_stations.csv",
@@ -121,11 +123,20 @@ def _write_csv(df: pd.DataFrame, name: str) -> Path:
     return path
 
 
-def district_names() -> list[str]:
+def towns() -> TownIndex:
     path = RAW_DIR / SOURCES["districts"]["file"]
     if not path.exists():
         raise SystemExit("Run `--only districts` first: data/raw/districts.csv is missing.")
-    return pd.read_csv(path, dtype=str)["district"].tolist()
+    df = pd.read_csv(path, dtype=str)
+    return town_index(zip(df["county"], df["district"], df["town_code"]))
+
+
+def _with_town_code(df: pd.DataFrame, address_column: str, meta: dict) -> pd.DataFrame:
+    """Add town_code from the address; rows that match no current county + district are dropped."""
+    index = towns()
+    df = df.assign(town_code=df[address_column].map(lambda a: match_town(a, index)))
+    meta.update(unmatched_rows=int(df["town_code"].isna().sum()))
+    return df[df["town_code"].notna()]
 
 
 def fetch_districts(meta: dict) -> pd.DataFrame:
@@ -144,22 +155,21 @@ def fetch_districts(meta: dict) -> pd.DataFrame:
     rows, features = [], []
     for shape_record in reader.iterShapeRecords():
         record = shape_record.record
-        if record["COUNTYNAME"] != CITY:
-            continue
         points = shape_record.shape.points
         parts = list(shape_record.shape.parts) + [len(points)]
         rings = [points[a:b] for a, b in zip(parts, parts[1:])]
-        area, lon, lat = polygon_area_centroid(rings)
+        area, lon, lat = district_centre(rings)
         features.append(
             {
                 "type": "Feature",
-                "properties": {"town_code": record["TOWNCODE"], "district": record["TOWNNAME"]},
+                "properties": {"town_code": record["TOWNCODE"], "county": record["COUNTYNAME"], "district": record["TOWNNAME"]},
                 "geometry": {"type": "MultiPolygon", "coordinates": rings_to_multipolygon(rings)},
             }
         )
         rows.append(
             {
                 "town_code": record["TOWNCODE"],
+                "county": record["COUNTYNAME"],
                 "district": record["TOWNNAME"],
                 "district_en": record["TOWNENG"],
                 "area_km2": round(area, 3),
@@ -169,10 +179,10 @@ def fetch_districts(meta: dict) -> pd.DataFrame:
         )
     features.sort(key=lambda f: f["properties"]["town_code"])
     geojson = {"type": "FeatureCollection", "features": features}
-    (RAW_DIR / "districts.geojson").write_text(
-        json.dumps(geojson, ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf-8", newline="\n"
-    )
-    meta.update(url=url, version=stem, geojson="districts.geojson")
+    # Nationwide boundaries are ~26 MB as text; gzip (mtime 0, so identical input gives identical bytes).
+    text = json.dumps(geojson, ensure_ascii=False, separators=(",", ":")) + "\n"
+    (RAW_DIR / RAW_GEOJSON).write_bytes(gzip.compress(text.encode("utf-8"), mtime=0))
+    meta.update(url=url, version=stem, geojson=RAW_GEOJSON)
     return pd.DataFrame(rows).sort_values("town_code")
 
 
@@ -185,26 +195,22 @@ def fetch_population(meta: dict) -> pd.DataFrame:
         frames.append(pd.DataFrame(payload["responseData"]))
         page += 1
     df = pd.concat(frames)
-    df = df[df["site_id"].str.startswith(CITY)]
-    df = df.assign(district=df["site_id"].str[len(CITY):])
-    return df[["statistic_yyymm", "district_code", "district", "village", "household_no", "people_total"]]
+    # district_code is the 8-digit town code plus a 3-digit village number
+    df = df.assign(town_code=df["district_code"].str[:8])
+    return df[["statistic_yyymm", "town_code", "site_id", "village", "household_no", "people_total"]].sort_values(["town_code", "village"])
 
 
 def fetch_stores(meta: dict) -> pd.DataFrame:
     df = pd.read_csv(io.BytesIO(_get(SOURCES["stores"]["url"])), dtype=str, encoding="utf-8-sig")
-    names = district_names()
-    df = df.assign(district=df["分公司地址"].map(lambda a: match_district(a, names)))
     # 01 = 核准設立 (operating); 03/06 = 廢止 etc.
-    df = df[df["district"].notna() & (df["分公司狀態"] == "01")]
-    return df[["公司名稱", "分公司統一編號", "分公司名稱", "分公司地址", "district"]].sort_values("分公司統一編號")
+    df = _with_town_code(df[df["分公司狀態"] == "01"], "分公司地址", meta)
+    return df[["公司名稱", "分公司統一編號", "分公司名稱", "分公司地址", "town_code"]].sort_values("分公司統一編號")
 
 
 def fetch_medical(meta: dict) -> pd.DataFrame:
     df = pd.read_csv(io.BytesIO(_get(SOURCES["medical"]["url"])), dtype=str, encoding="utf-8-sig")
-    names = district_names()
-    df = df.assign(district=df["機構地址"].map(lambda a: match_district(a, names)))
-    df = df[df["district"].notna()]
-    columns = ["醫事機構代碼", "醫事機構名稱", "權屬別名稱", "特約類別", "醫事機構種類", "機構地址", "終止合約或歇業日期", "district"]
+    df = _with_town_code(df, "機構地址", meta)
+    columns = ["醫事機構代碼", "醫事機構名稱", "權屬別名稱", "特約類別", "醫事機構種類", "機構地址", "終止合約或歇業日期", "town_code"]
     return df[columns].sort_values("醫事機構代碼")
 
 
@@ -219,31 +225,42 @@ def fetch_debris(meta: dict) -> pd.DataFrame:
         dbf=io.BytesIO(archive.read(stem + ".dbf")),
         encoding="utf-8",
     )
+    index = towns()
     rows = [
-        {"debris_no": r["Debrisno"], "district": r["Town01"], "village": r["Vill01"], "risk": r["Risk"], "households": r["TRes_Class"]}
+        {
+            "debris_no": r["Debrisno"],
+            "town_code": match_town(normalize_text(r["County01"]) + normalize_text(r["Town01"]), index),
+            "county": r["County01"],
+            "district": r["Town01"],
+            "village": r["Vill01"],
+            "risk": r["Risk"],
+            "households": r["TRes_Class"],
+        }
         for r in reader.records()
-        if normalize_text(r["County01"]) == CITY
     ]
-    meta.update(version=stem)
-    return pd.DataFrame(rows).sort_values("debris_no")
+    df = pd.DataFrame(rows)
+    meta.update(version=stem, unmatched_rows=int(df["town_code"].isna().sum()))
+    return df[df["town_code"].notna()].sort_values("debris_no")
 
 
-ACCIDENT_COLUMNS = ["發生日期", "發生時間", "事故類別名稱", "發生地點", "當事者順位", "經度", "緯度"]
+ACCIDENT_COLUMNS = ["發生日期", "發生時間", "事故類別名稱", "發生地點", "當事者順位"]
 
 
-def _accident_rows(csv_bytes: bytes, names: list[str]) -> pd.DataFrame:
+def _accident_rows(csv_bytes: bytes, index: TownIndex) -> pd.DataFrame:
     df = pd.read_csv(io.BytesIO(csv_bytes), dtype=str, encoding="utf-8-sig", usecols=ACCIDENT_COLUMNS)
-    df = df[(df["當事者順位"] == "1") & df["發生地點"].str.contains("中市", na=False)]  # one row per accident
-    df = df.assign(district=df["發生地點"].map(lambda a: match_district(a, names)))
-    return df[df["district"].notna()].drop(columns="當事者順位")
+    df = df[df["當事者順位"] == "1"]  # one row per accident
+    df = df.assign(town_code=df["發生地點"].map(lambda a: match_town(a, index)))
+    # Nationwide data is large: keep only what build needs (date and town); the address text and
+    # coordinates are dropped to keep data/raw small.
+    return df[df["town_code"].notna()][["發生日期", "發生時間", "事故類別名稱", "town_code"]]
 
 
 def fetch_accidents(meta: dict) -> pd.DataFrame:
-    names = district_names()
+    index = towns()
     frames, files = [], []
     for resource in _resources(12818):  # A1, current year, one CSV
         if resource["resourceFormat"].upper() == "CSV":
-            frames.append(_accident_rows(_get(resource["resourceDownloadUrl"]), names))
+            frames.append(_accident_rows(_get(resource["resourceDownloadUrl"]), index))
             files.append(resource["resourceDescription"])
     a2 = sorted(
         (r for r in _resources(13139) if r["resourceDescription"].startswith(f"{ACCIDENT_YEAR}_NPA_TMA2_")),
@@ -252,13 +269,13 @@ def fetch_accidents(meta: dict) -> pd.DataFrame:
     for resource in a2:
         archive = zipfile.ZipFile(io.BytesIO(_get(resource["resourceDownloadUrl"])))
         name = next(n for n in archive.namelist() if n.startswith("NPA_TMA2"))
-        frames.append(_accident_rows(archive.read(name), names))
+        frames.append(_accident_rows(archive.read(name), index))
         files.append(resource["resourceDescription"])
         print(f"  {resource['resourceDescription']}: {len(frames[-1])} rows")
     df = pd.concat(frames)
     df = df[df["發生日期"].str.startswith(str(int(ACCIDENT_YEAR) + 1911))]
     meta.update(files=files, date_range=f"{df['發生日期'].min()}-{df['發生日期'].max()}")
-    return df.sort_values(["發生日期", "發生時間", "發生地點"])
+    return df.sort_values(["發生日期", "發生時間", "town_code"])
 
 
 def _moenv(dataset: str, **params) -> list[dict]:
@@ -271,7 +288,7 @@ def _moenv(dataset: str, **params) -> list[dict]:
 
 def fetch_air(meta: dict) -> pd.DataFrame:
     stations = pd.DataFrame(_moenv("aqx_p_07", limit=1000))
-    stations = stations[stations["county"].isin(AIR_COUNTIES) & ~stations["sitetype"].isin(AIR_EXCLUDED_TYPES)]
+    stations = stations[~stations["sitetype"].isin(AIR_EXCLUDED_TYPES)]
     stations = stations[["siteid", "sitename", "county", "township", "sitetype", "twd97lat", "twd97lon"]]
     _write_csv(stations.sort_values("siteid", key=lambda c: c.astype(int)), "air_stations.csv")
     frames = []
@@ -290,10 +307,26 @@ def fetch_air(meta: dict) -> pd.DataFrame:
 
 
 def _tdx(path: str, token: str, **params) -> object:
+    """GET a TDX endpoint. The free tier allows 5 calls a minute: on 429, wait for the reset it reports."""
     with _client() as client:
-        response = client.get(TDX_API.format(path), params={"$format": "JSON", **params}, headers={"authorization": f"Bearer {token}"})
+        for _ in range(5):
+            response = client.get(TDX_API.format(path), params={"$format": "JSON", **params}, headers={"authorization": f"Bearer {token}"})
+            if response.status_code != 429:
+                break
+            time.sleep(int(response.headers.get("ratelimit-reset", 60)) + 1)
         response.raise_for_status()
         return response.json()
+
+
+# TDX city codes for city bus data. TDX has none for 連江縣 (LienchiangCounty is rejected with 400),
+# so its districts score on rail only, i.e. all of them are equal in transport.
+TDX_BUS_CITIES = (
+    "Taipei", "NewTaipei", "Taoyuan", "Taichung", "Tainan", "Kaohsiung", "Keelung", "Hsinchu", "Chiayi",
+    "HsinchuCounty", "MiaoliCounty", "ChanghuaCounty", "NantouCounty", "YunlinCounty", "ChiayiCounty",
+    "PingtungCounty", "YilanCounty", "HualienCounty", "TaitungCounty", "PenghuCounty", "KinmenCounty",
+)
+# Metro and light rail operators on TDX (the Maokong gondola TRTCMG is not counted as rail).
+TDX_METRO_OPERATORS = ("TRTC", "NTMC", "TYMC", "TMRT", "KRTC", "KLRT", "NTDLRT", "NTALRT")
 
 
 def fetch_transit(meta: dict) -> pd.DataFrame:
@@ -309,23 +342,27 @@ def fetch_transit(meta: dict) -> pd.DataFrame:
         response.raise_for_status()
         token = response.json()["access_token"]
     rows = []
-    for station in _tdx("/v2/Bus/Station/City/Taichung", token):
-        position = station["StationPosition"]
-        rows.append(
-            {
-                "kind": "bus",
-                "uid": station["StationUID"],
-                "name": station["StationName"]["Zh_tw"],
-                "lon": position["PositionLon"],
-                "lat": position["PositionLat"],
-                "routes": len({stop["RouteUID"] for stop in station.get("Stops", [])}),
-            }
-        )
+    for city in TDX_BUS_CITIES:
+        stations = _tdx(f"/v2/Bus/Station/City/{city}", token)
+        for station in stations:
+            position = station["StationPosition"]
+            rows.append(
+                {
+                    "kind": "bus",
+                    "uid": station["StationUID"],
+                    "name": station["StationName"]["Zh_tw"],
+                    "lon": position["PositionLon"],
+                    "lat": position["PositionLat"],
+                    "routes": len({stop["RouteUID"] for stop in station.get("Stops", [])}),
+                }
+            )
+        print(f"  bus {city}: {len(stations)} stations")
     rail = [
         ("tra", _tdx("/v3/Rail/TRA/Station", token)["Stations"]),
         ("thsr", _tdx("/v2/Rail/THSR/Station", token)),
-        ("tmrt", _tdx("/v2/Rail/Metro/Station/TMRT", token)),
     ]
+    for operator in TDX_METRO_OPERATORS:
+        rail.append((operator.lower(), _tdx(f"/v2/Rail/Metro/Station/{operator}", token)))
     for kind, stations in rail:
         for station in stations:
             position = station["StationPosition"]
@@ -340,9 +377,7 @@ def fetch_transit(meta: dict) -> pd.DataFrame:
                 }
             )
     df = pd.DataFrame(rows)
-    # keep a generous bounding box around Taichung; build assigns districts by polygon
-    df = df[df["lon"].between(120.4, 121.5) & df["lat"].between(23.95, 24.5)]
-    meta.update(counts=df["kind"].value_counts().to_dict())
+    meta.update(counts=df["kind"].value_counts().to_dict(), bus_missing=["連江縣（TDX 無市區公車資料）"])
     return df.sort_values(["kind", "uid"])
 
 
@@ -364,16 +399,17 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
     RAW_DIR.mkdir(parents=True, exist_ok=True)
     sources_path = RAW_DIR / "sources.json"
-    sources = json.loads(sources_path.read_text(encoding="utf-8")) if sources_path.exists() else {}
     for name in args.only or list(FETCHERS):
         print(f"fetching {name} ...")
         meta = {k: v for k, v in SOURCES[name].items()}
         df = FETCHERS[name](meta)
         _write_csv(df, SOURCES[name]["file"])
         meta.update(rows=len(df), retrieved_at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+        # Save after every source, so a failure later in the run leaves correct metadata behind.
+        sources = json.loads(sources_path.read_text(encoding="utf-8")) if sources_path.exists() else {}
         sources[name] = meta
+        sources_path.write_text(json.dumps(sources, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
         print(f"  {SOURCES[name]['file']}: {len(df)} rows")
-    sources_path.write_text(json.dumps(sources, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
 
 
 if __name__ == "__main__":

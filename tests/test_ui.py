@@ -148,3 +148,63 @@ def test_map_outlines_queried_region(app):
     outlines = [t for t in spec["data"][1:] if t.get("type") == "choroplethmap"]
     assert [list(t["locations"]) for t in outlines] == [["台中市西屯區"]]
     assert outlines[0]["marker"]["line"]["width"] == 3
+
+
+def _table_regions(at):
+    return at.dataframe[0].value["區域"].tolist()
+
+
+def test_switching_county_shows_only_that_county():
+    at = AppTest.from_file("app.py", default_timeout=60).run()
+    at.selectbox(key="county").set_value("台北市").run()
+    assert not at.exception
+    regions = _table_regions(at)
+    assert len(regions) == 12 and all(name.startswith("台北市") for name in regions)
+    assert any("台北市共 12 個行政區" in caption.value for caption in at.sidebar.caption)
+
+
+def test_search_in_another_county_switches_county():
+    at = AppTest.from_file("app.py", default_timeout=60).run()
+    at.text_input(key="query-台中市").set_value("台北市大安區").run()
+    assert not at.exception
+    assert at.session_state["county"] == "台北市"
+    assert any("台北市大安區" in message.value for message in at.success)
+    assert all(name.startswith("台北市") for name in _table_regions(at))
+    # going back to 台中市 must not jump to 台北市 again: the 台中市 search box starts fresh
+    at.selectbox(key="county").set_value("台中市").run()
+    assert not at.exception
+    assert at.session_state["county"] == "台中市"
+    assert at.text_input(key="query-台中市").value == "逢甲夜市"
+
+
+def test_small_county_shows_a_note():
+    at = AppTest.from_file("app.py", default_timeout=60).run()
+    at.selectbox(key="county").set_value("嘉義市").run()
+    assert not at.exception
+    assert any("只有 2 個行政區" in info.value for info in at.sidebar.info)
+
+
+@pytest.mark.parametrize(
+    ("county", "lat_range", "lon_range"),
+    [
+        ("台中市", (24.1, 24.35), (120.8, 121.0)),
+        ("高雄市", (22.5, 23.3), (120.3, 120.9)),  # not pulled towards 東沙 by 旗津區
+        ("台北市", (25.0, 25.15), (121.5, 121.6)),
+    ],
+)
+def test_map_view_fits_the_county(county, lat_range, lon_range):
+    from src.data_loader import load_district_geojson
+    from src.ui import map_view
+
+    center, zoom = map_view(load_district_geojson(county))
+    assert lat_range[0] < center["lat"] < lat_range[1]
+    assert lon_range[0] < center["lon"] < lon_range[1]
+    assert 7 < zoom <= 12
+
+
+def test_map_view_keeps_the_taichung_zoom():
+    from src.data_loader import load_district_geojson
+    from src.ui import map_view
+
+    _, zoom = map_view(load_district_geojson("台中市"))
+    assert abs(zoom - 8.8) < 0.3

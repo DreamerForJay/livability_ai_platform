@@ -44,11 +44,15 @@ ADDRESS_ALIASES = {
 }
 
 
-CITY_PREFIX = "台中市"
-
 # A short district name followed by one of these is a road or street name, not the district
 # (e.g. 大雅路 is in 北區, 太平路 is in 東區), so it must not resolve to that district.
 ROAD_SUFFIXES = ("路", "街", "大道", "巷", "弄", "橋")
+DISTRICT_SUFFIXES = ("區", "鄉", "鎮", "市")
+
+
+def county_of(region_name: str) -> str:
+    """County names are always 3 characters: 台中市西屯區 -> 台中市."""
+    return region_name[:3]
 
 
 def normalize_query(query: str) -> str:
@@ -73,43 +77,79 @@ def _first_match(text: str, candidates: dict[str, str], skip_road_names: bool = 
     return best[2] if best else None
 
 
-def resolve_address(query: str, df: pd.DataFrame) -> AddressMatch | None:
+def _unique(pairs: list[tuple[str, str]]) -> dict[str, str]:
+    """keyword -> region, dropping keywords shared by several regions (東區 is in 4 counties)."""
+    seen: dict[str, set[str]] = {}
+    for keyword, region in pairs:
+        seen.setdefault(keyword, set()).add(region)
+    return {keyword: regions.pop() for keyword, regions in seen.items() if len(regions) == 1}
+
+
+def _full_names(regions: list[str]) -> dict[str, str]:
+    # Keywords are normalized like the query: district names keep the official 臺 (台東縣臺東市).
+    pairs = [(normalize_query(name), name) for name in regions] + [(normalize_query(name[3:]), name) for name in regions]
+    return _unique(pairs)
+
+
+def _short_names(regions: list[str]) -> dict[str, str]:
+    # Single-character short names (中、東、南、西、北) are too ambiguous to match.
+    pairs = [
+        (normalize_query(name[3:-1]), name)
+        for name in regions
+        if name.endswith(DISTRICT_SUFFIXES) and len(name[3:-1]) >= 2
+    ]
+    return _unique(pairs)
+
+
+def resolve_address(query: str, df: pd.DataFrame, county: str | None = None) -> AddressMatch | None:
+    """Map a query to a region in df.
+
+    df may hold one county or all of them (F-06). A county named in the query wins; otherwise
+    ``county`` (the one the user is looking at) is searched first, then landmark aliases, then
+    the whole of df, where a district name must be unique to count (大安區 is in two counties).
+    """
     cleaned = query.strip()
     text = normalize_query(query)
     if not text:
         return None
 
     region_names = df["region_name"].tolist()
-    districts = {name.removeprefix(CITY_PREFIX): name for name in region_names}
+    counties = {county_of(name) for name in region_names}
+    mentioned = _first_match(text, {normalize_query(name): name for name in counties})
+    scope = mentioned or county
+    scoped = [name for name in region_names if county_of(name) == scope] if scope else region_names
 
-    full_names = {**{name: name for name in region_names}, **districts}
-    region_name = _first_match(text, full_names)
+    region_name = _first_match(text, _full_names(scoped))
     if region_name:
         return AddressMatch(cleaned, region_name, "高", "行政區關鍵字")
 
     for alias, alias_region in ADDRESS_ALIASES.items():
         # Skip aliases whose region is missing from the data, so callers never get an unknown region.
-        if alias in text and alias_region in region_names:
+        if normalize_query(alias) in text and alias_region in region_names and (not mentioned or county_of(alias_region) == mentioned):
             return AddressMatch(cleaned, alias_region, "中", f"地標別名：{alias}")
 
-    # Single-character short names (中、東、南、西、北) are too ambiguous to match.
-    short_names = {
-        district.removesuffix("區"): name
-        for district, name in districts.items()
-        if len(district.removesuffix("區")) >= 2
-    }
-    region_name = _first_match(text, short_names, skip_road_names=True)
+    region_name = _first_match(text, _short_names(scoped), skip_road_names=True)
     if region_name:
         return AddressMatch(cleaned, region_name, "中", "行政區簡稱")
+
+    if scope and not mentioned:
+        # Not in the selected county: try every county, e.g. 竹北 while looking at 台中市.
+        region_name = _first_match(text, _full_names(region_names))
+        if region_name:
+            return AddressMatch(cleaned, region_name, "高", "行政區關鍵字")
+        region_name = _first_match(text, _short_names(region_names), skip_road_names=True)
+        if region_name:
+            return AddressMatch(cleaned, region_name, "中", "行政區簡稱")
 
     return None
 
 
-def suggested_queries() -> list[str]:
-    return [
-        "逢甲夜市",
-        "草悟道",
-        "台中火車站",
-        "文心森林公園",
-        "台中市西屯區",
-    ]
+TAICHUNG_SUGGESTIONS = ["逢甲夜市", "草悟道", "台中火車站", "文心森林公園", "台中市西屯區"]
+
+
+def suggested_queries(county: str = "台中市", region_names: list[str] | None = None) -> list[str]:
+    """Example queries for the search box; landmark aliases only exist for 台中市."""
+    if county == "台中市" or not region_names:
+        return TAICHUNG_SUGGESTIONS
+    names = [name for name in region_names if county_of(name) == county]
+    return names[:3] + [name[3:-1] for name in names[3:5] if len(name[3:-1]) >= 2]

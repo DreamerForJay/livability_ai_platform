@@ -5,9 +5,11 @@ import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 
-from src.config import DEFAULT_WEIGHTS
-from src.data_loader import load_district_geojson, load_regions
-from src.resolver import resolve_address, suggested_queries
+import math
+
+from src.config import DEFAULT_COUNTY, DEFAULT_WEIGHTS
+from src.data_loader import list_counties, load_all_regions, load_district_geojson
+from src.resolver import county_of, resolve_address, suggested_queries
 from src.scoring import build_breakdown, calculate_livability_score
 from src.summary import (
     answer_question,
@@ -31,6 +33,7 @@ METRIC_LABELS = {
 COLUMN_LABELS = {
     **METRIC_LABELS,
     "region_name": "區域",
+    "county": "縣市",
     "population": "人口",
     "metric": "指標",
     "score": "分數",
@@ -440,6 +443,42 @@ def inject_styles() -> None:
     )
 
 
+COUNTY_KEY = "county"
+# Set when a search matches another county: applied on the next run, before the widgets exist.
+PENDING_COUNTY_KEY = "pending_county"
+# Counties with this many districts or fewer get a note: min-max over so few districts is coarse.
+SMALL_COUNTY = 4
+
+
+def query_key(county: str) -> str:
+    return f"query-{county}"
+
+
+def default_query(county: str, regions: pd.DataFrame) -> str:
+    if county == DEFAULT_COUNTY:
+        return "逢甲夜市"
+    county_regions = regions[regions["county"] == county]
+    return str(county_regions.sort_values("population", ascending=False).iloc[0]["region_name"])
+
+
+def render_county_selector(regions: pd.DataFrame) -> str:
+    pending = st.session_state.pop(PENDING_COUNTY_KEY, None)
+    if pending:
+        st.session_state[COUNTY_KEY] = pending["county"]
+        st.session_state[query_key(pending["county"])] = pending["query"]
+        # forget the query in the county we left, or switching back would jump here again
+        st.session_state.pop(query_key(pending["from"]), None)
+    counties = list_counties(regions)
+    st.session_state.setdefault(COUNTY_KEY, DEFAULT_COUNTY if DEFAULT_COUNTY in counties else counties[0])
+    st.sidebar.header("分析範圍")
+    county = st.sidebar.selectbox("縣市", counties, key=COUNTY_KEY)
+    size = int((regions["county"] == county).sum())
+    st.sidebar.caption(f"{county}共 {size} 個行政區，分數只在同一縣市內比較。")
+    if size <= SMALL_COUNTY:
+        st.sidebar.info(f"{county}只有 {size} 個行政區，各項分數多半落在最高或最低，差距會被放大。")
+    return county
+
+
 def render_sidebar() -> dict[str, float]:
     st.sidebar.header("分析權重設定")
     st.sidebar.caption("你可以切換不同使用情境，模擬不同族群的決策偏好。")
@@ -495,13 +534,14 @@ def render_sidebar() -> dict[str, float]:
     }
 
 
-def render_hero() -> None:
+def render_hero(regions: pd.DataFrame) -> None:
+    coverage = f"全台 {regions['county'].nunique()} 縣市．{len(regions)} 個行政區開放資料"
     st.markdown(
-        """
+        f"""
         <div class="hero">
             <div class="hero-meta">
                 <span class="hero-kicker">AI 決策儀表板</span>
-                <span class="hero-kicker">台中市 29 區開放資料</span>
+                <span class="hero-kicker">{coverage}</span>
             </div>
             <h1>臺灣宜居地智慧分析平台</h1>
             <p>
@@ -587,7 +627,8 @@ def render_metrics(ranked_df: pd.DataFrame) -> None:
         """,
         unsafe_allow_html=True,
     )
-    st.caption(f"目前 29 區平均綜合分數為 {avg_score}。分數為台中市各區之間的相對比較。")
+    county = top_region["county"]
+    st.caption(f"目前{county} {len(ranked_df)} 個行政區平均綜合分數為 {avg_score}。分數為{county}各區之間的相對比較。")
 
 
 def render_section_nav() -> None:
@@ -630,13 +671,29 @@ def render_section_banner(kicker: str, title: str, description: str) -> None:
     )
 
 
-# Centre and zoom that fit all 29 districts, including 和平區 in the east.
-MAP_CENTER = {"lat": 24.22, "lon": 120.93}
-MAP_ZOOM = 8.8
+def _ring_area(ring: list) -> float:
+    return abs(sum(x1 * y2 - x2 * y1 for (x1, y1), (x2, y2) in zip(ring, ring[1:]))) / 2
+
+
+def map_view(geojson: dict) -> tuple[dict[str, float], float]:
+    """Centre and zoom that fit a county's districts.
+
+    Only each district's largest polygon is used, so remote islands (高雄市旗津區 includes 東沙 and
+    太平島) do not zoom the map out to the South China Sea. Calibrated so Taichung gets the zoom
+    used before F-06 (8.8).
+    """
+    rings = [max((polygon[0] for polygon in f["geometry"]["coordinates"]), key=_ring_area) for f in geojson["features"]]
+    lons = [x for ring in rings for x, _ in ring]
+    lats = [y for ring in rings for _, y in ring]
+    lon_min, lon_max, lat_min, lat_max = min(lons), max(lons), min(lats), max(lats)
+    span = max(lon_max - lon_min, (lat_max - lat_min) * 1.6, 0.05)
+    zoom = round(min(math.log2(360 / span) + 0.3, 12.0), 2)
+    return {"lat": (lat_min + lat_max) / 2, "lon": (lon_min + lon_max) / 2}, zoom
 
 
 def render_map(df: pd.DataFrame, focus_region: str | None = None) -> None:
-    geojson = load_district_geojson()
+    geojson = load_district_geojson(df["county"].iloc[0])
+    center, zoom = map_view(geojson)
     fig = px.choropleth_map(
         df,
         geojson=geojson,
@@ -656,8 +713,8 @@ def render_map(df: pd.DataFrame, focus_region: str | None = None) -> None:
         },
         labels=COLUMN_LABELS,
         color_continuous_scale="Tealgrn",
-        center=MAP_CENTER,
-        zoom=MAP_ZOOM,
+        center=center,
+        zoom=zoom,
         opacity=0.75,
         height=520,
     )
@@ -697,30 +754,41 @@ def render_map(df: pd.DataFrame, focus_region: str | None = None) -> None:
     st.plotly_chart(fig, width="stretch")
 
 
-def render_address_search(ranked_df: pd.DataFrame) -> str | None:
+def render_address_search(ranked_df: pd.DataFrame, regions: pd.DataFrame) -> str | None:
     with st.container(key="search-shell"):
-        return _render_address_search_body(ranked_df)
+        return _render_address_search_body(ranked_df, regions)
 
 
-def _render_address_search_body(ranked_df: pd.DataFrame) -> str | None:
+def _render_address_search_body(ranked_df: pd.DataFrame, regions: pd.DataFrame) -> str | None:
+    county = ranked_df["county"].iloc[0]
+    suggestions = suggested_queries(county, ranked_df.sort_values("population", ascending=False)["region_name"].tolist())
+    if county == DEFAULT_COUNTY:
+        examples = "逢甲夜市、草悟道、台中火車站、台中市西屯區"
+    else:
+        examples = "、".join(suggestions[:3])
     st.markdown(
-        """
+        f"""
         <div class="search-title">搜尋與定位</div>
-        <div class="search-copy">可輸入行政區、地標或常見地址關鍵字，例如：逢甲夜市、草悟道、台中火車站、台中市西屯區。</div>
+        <div class="search-copy">可輸入行政區、地標或常見地址關鍵字，例如：{examples}。輸入其他縣市的地名時，會自動切換到該縣市。</div>
         """,
         unsafe_allow_html=True,
     )
-    query = st.text_input("搜尋地址或地標", value="逢甲夜市", placeholder="例如：逢甲夜市、草悟道、台中火車站")
+    key = query_key(county)
+    st.session_state.setdefault(key, default_query(county, regions))
+    query = st.text_input("搜尋地址或地標", key=key, placeholder=f"例如：{examples}")
     cols = st.columns([1.2, 0.8])
     with cols[1]:
         st.caption("建議查詢")
-        for item in suggested_queries():
+        for item in suggestions:
             st.write(f"- 🔎 {item}")
 
-    match = resolve_address(query, ranked_df)
+    match = resolve_address(query, regions, county)
     if not match:
-        st.warning("目前無法精準比對該地址，請輸入台中市行政區名稱，或參考上方的建議查詢。")
+        st.warning(f"目前無法精準比對該地址，請輸入{county}的行政區名稱，或參考上方的建議查詢。")
         return None
+    if county_of(match.region_name) != county:
+        st.session_state[PENDING_COUNTY_KEY] = {"county": county_of(match.region_name), "query": query, "from": county}
+        st.rerun()
 
     selected_row = ranked_df[ranked_df["region_name"] == match.region_name].iloc[0]
     st.success(
@@ -866,9 +934,10 @@ def render_compare(ranked_df: pd.DataFrame) -> None:
 
 
 def render_export(ranked_df: pd.DataFrame) -> None:
+    county = ranked_df["county"].iloc[0]
     st.markdown('<div class="section-title">匯出與可信度說明</div>', unsafe_allow_html=True)
     st.markdown(
-        '<div class="card"><div class="panel-title">資料聲明</div><div class="panel-copy">資料來自內政部、環境部、交通部 TDX、健保署、經濟部、警政署、農業部等政府開放資料（2025 年 12 月至 2026 年 11 月）。各項分數是台中市 29 區之間的相對比較，空氣品質由測站推估。分析結果屬決策輔助，不作唯一依據。</div></div>',
+        f'<div class="card"><div class="panel-title">資料聲明</div><div class="panel-copy">資料來自內政部、環境部、交通部 TDX、健保署、經濟部、警政署、農業部等政府開放資料（2025 年 12 月至 2026 年 11 月）。各項分數是{county} {len(ranked_df)} 個行政區之間的相對比較，空氣品質由測站推估。分析結果屬決策輔助，不作唯一依據。</div></div>',
         unsafe_allow_html=True,
     )
     st.download_button(
@@ -884,15 +953,18 @@ def render_export(ranked_df: pd.DataFrame) -> None:
 def run_app() -> None:
     st.set_page_config(page_title="Taiwan Livability AI Platform", page_icon="🏙️", layout="wide")
     inject_styles()
-    render_hero()
+    regions = load_all_regions()
+    render_hero(regions)
     render_steps()
 
+    county = render_county_selector(regions)
     weights = render_sidebar()
-    ranked_df = calculate_livability_score(load_regions(), weights)
+    county_regions = regions[regions["county"] == county].reset_index(drop=True)
+    ranked_df = calculate_livability_score(county_regions, weights)
     render_metrics(ranked_df)
     render_section_nav()
 
-    queried_region = render_address_search(ranked_df)
+    queried_region = render_address_search(ranked_df, regions)
     render_section_banner("Overview", "區域地圖總覽", "從地圖、點位大小與分數排行一起判讀各區域的空間分布。")
     render_map(ranked_df, queried_region)
     render_rankings(ranked_df)

@@ -7,9 +7,9 @@
       "file": "districts.csv",
       "url": "https://www.tgos.tw/tgos/VirtualDir/Product/3fe61d4a-ca23-4f45-8aca-4a536f40f290/鄉(鎮、市、區)界線1140318.zip",
       "version": "TOWN_MOI_1140318",
-      "geojson": "districts.geojson",
-      "rows": 29,
-      "retrieved_at": "2026-12-08T17:57:01Z"
+      "geojson": "districts.geojson.gz",
+      "rows": 368,
+      "retrieved_at": "2026-12-08T19:06:39Z"
     },
     "population": {
       "title": "村里戶數、單一年齡人口（新增區域代碼），API 代碼 ODRP014",
@@ -18,8 +18,8 @@
       "url": "https://www.ris.gov.tw/rs-opendata/api/v1/datastore/ODRP014/11511",
       "period": "2026-11（民國 115 年 11 月）",
       "file": "population.csv",
-      "rows": 625,
-      "retrieved_at": "2026-12-08T17:45:55Z"
+      "rows": 7781,
+      "retrieved_at": "2026-12-08T18:58:56Z"
     },
     "stores": {
       "title": "全國5大超商資料集",
@@ -27,8 +27,9 @@
       "dataset": "https://data.gov.tw/dataset/32086",
       "url": "https://data.gcis.nat.gov.tw/od/file?oid=C054F05C-0A6B-428C-B388-288BDB0618E4",
       "file": "convenience_stores.csv",
-      "rows": 1772,
-      "retrieved_at": "2026-12-08T17:43:00Z"
+      "unmatched_rows": 156,
+      "rows": 13575,
+      "retrieved_at": "2026-12-08T18:58:56Z"
     },
     "medical": {
       "title": "健保特約醫療院所名冊",
@@ -36,8 +37,9 @@
       "dataset": "https://data.gov.tw/dataset/168341",
       "url": "https://info.nhi.gov.tw/api/iode0000s01/Dataset?rId=A21030000I-D2100G-001",
       "file": "medical_institutions.csv",
-      "rows": 5412,
-      "retrieved_at": "2026-12-08T17:43:04Z"
+      "unmatched_rows": 38,
+      "rows": 37408,
+      "retrieved_at": "2026-12-08T18:58:59Z"
     },
     "debris": {
       "title": "113年度1736條土石流潛勢溪流圖",
@@ -46,8 +48,9 @@
       "url": "https://data.moa.gov.tw/OpenData/GetOpenDataFile.aspx?id=I88&FileType=SHP&RID=32743",
       "file": "debris_flow_streams.csv",
       "version": "debrisstream1736_20240611_twd97_UTF8",
-      "rows": 110,
-      "retrieved_at": "2026-12-08T17:43:05Z"
+      "unmatched_rows": 0,
+      "rows": 1736,
+      "retrieved_at": "2026-12-08T18:59:00Z"
     },
     "accidents": {
       "title": "即時交通事故資料（A1類、A2類）",
@@ -69,9 +72,9 @@
         "115_NPA_TMA2_10.zip",
         "115_NPA_TMA2_11.zip"
       ],
-      "date_range": "20260101-20261128",
-      "rows": 59834,
-      "retrieved_at": "2026-12-08T17:43:30Z"
+      "date_range": "20260101-20261130",
+      "rows": 340087,
+      "retrieved_at": "2026-12-08T18:59:21Z"
     },
     "air": {
       "title": "空氣品質監測小時值（一般污染物，每日更新）aqx_p_15；測站基本資料 aqx_p_07",
@@ -80,57 +83,147 @@
       "period": "2025-12-01～2026-11-30",
       "file": "air_pm25_hourly.csv.gz",
       "stations_file": "air_stations.csv",
-      "stations": 14,
-      "rows": 5084,
-      "retrieved_at": "2026-12-08T17:57:08Z"
+      "stations": 67,
+      "rows": 24374,
+      "retrieved_at": "2026-12-08T18:59:49Z"
     },
     "transit": {
-      "title": "公車站位（臺中市）、臺鐵車站、臺中捷運車站、高鐵車站",
+      "title": "公車站位（22 縣市市區公車）、臺鐵車站、高鐵車站、各捷運與輕軌車站",
       "publisher": "交通部 TDX 運輸資料流通服務",
       "dataset": "https://tdx.transportdata.tw/",
       "file": "transit_stations.csv",
       "counts": {
-        "bus": 6783,
-        "tra": 31,
+        "bus": 51253,
+        "tra": 245,
+        "trtc": 122,
+        "krtc": 39,
+        "klrt": 38,
+        "ntmc": 26,
+        "tymc": 22,
         "tmrt": 18,
-        "thsr": 1
+        "ntdlrt": 14,
+        "thsr": 12,
+        "ntalrt": 9
       },
-      "rows": 6833,
-      "retrieved_at": "2026-12-08T17:57:09Z"
+      "bus_missing": [
+        "連江縣（TDX 無市區公車資料）"
+      ],
+      "rows": 51798,
+      "retrieved_at": "2026-12-08T19:05:01Z"
     }
   },
   "periods": {
     "medical_as_of": "20261208",
-    "accidents": "2026-01-01～2026-11-28（332 天）",
+    "accidents": "2026-01-01～2026-11-30（334 天）",
     "air": "2025-12-01～2026-11-30",
     "air_stations_used": {
       "三義": {
         "pm25": 10.775,
         "coverage": 0.9803
       },
+      "中山": {
+        "pm25": 12.821,
+        "coverage": 0.9804
+      },
       "二林": {
         "pm25": 16.464,
         "coverage": 0.9782
+      },
+      "仁武": {
+        "pm25": 17.174,
+        "coverage": 0.9911
+      },
+      "冬山": {
+        "pm25": 9.759,
+        "coverage": 0.9801
+      },
+      "前金": {
+        "pm25": 15.138,
+        "coverage": 0.9882
       },
       "南投": {
         "pm25": 15.228,
         "coverage": 0.9841
       },
+      "古亭": {
+        "pm25": 10.417,
+        "coverage": 0.98
+      },
       "員林": {
         "pm25": 16.543,
         "coverage": 0.9839
+      },
+      "善化": {
+        "pm25": 15.99,
+        "coverage": 0.9908
+      },
+      "嘉義": {
+        "pm25": 16.439,
+        "coverage": 0.9858
+      },
+      "土城": {
+        "pm25": 10.558,
+        "coverage": 0.9874
       },
       "埔里": {
         "pm25": 14.323,
         "coverage": 0.9825
       },
+      "基隆": {
+        "pm25": 10.231,
+        "coverage": 0.9909
+      },
+      "士林": {
+        "pm25": 10.741,
+        "coverage": 0.9839
+      },
+      "大園": {
+        "pm25": 11.682,
+        "coverage": 0.9686
+      },
       "大城": {
         "pm25": 15.322,
         "coverage": 0.9356
       },
+      "大寮": {
+        "pm25": 18.571,
+        "coverage": 0.989
+      },
       "大里": {
         "pm25": 13.787,
         "coverage": 0.9717
+      },
+      "安南": {
+        "pm25": 17.005,
+        "coverage": 0.9879
+      },
+      "宜蘭": {
+        "pm25": 9.606,
+        "coverage": 0.9868
+      },
+      "富貴角": {
+        "pm25": 11.587,
+        "coverage": 0.9712
+      },
+      "小港": {
+        "pm25": 18.567,
+        "coverage": 0.987
+      },
+      "屏東": {
+        "pm25": 16.082,
+        "coverage": 0.9785
+      },
+      "崙背": {
+        "pm25": 17.348,
+        "coverage": 0.9798
+      },
+      "左營": {
+        "pm25": 16.763,
+        "coverage": 0.9784
+      },
+      "平鎮": {
+        "pm25": 12.388,
+        "coverage": 0.9908
       },
       "彰化": {
         "pm25": 13.946,
@@ -140,34 +233,166 @@
         "pm25": 13.722,
         "coverage": 0.9909
       },
+      "恆春": {
+        "pm25": 7.0,
+        "coverage": 0.9826
+      },
+      "斗六": {
+        "pm25": 17.868,
+        "coverage": 0.9886
+      },
+      "新店": {
+        "pm25": 10.734,
+        "coverage": 0.98
+      },
+      "新港": {
+        "pm25": 16.267,
+        "coverage": 0.9789
+      },
+      "新營": {
+        "pm25": 15.595,
+        "coverage": 0.9811
+      },
+      "新竹": {
+        "pm25": 11.559,
+        "coverage": 0.9848
+      },
+      "新莊": {
+        "pm25": 12.557,
+        "coverage": 0.9869
+      },
+      "朴子": {
+        "pm25": 14.932,
+        "coverage": 0.982
+      },
+      "松山": {
+        "pm25": 11.423,
+        "coverage": 0.9888
+      },
+      "板橋": {
+        "pm25": 12.515,
+        "coverage": 0.9889
+      },
+      "林口": {
+        "pm25": 11.384,
+        "coverage": 0.9876
+      },
+      "林園": {
+        "pm25": 17.244,
+        "coverage": 0.9801
+      },
+      "桃園": {
+        "pm25": 11.651,
+        "coverage": 0.9872
+      },
+      "楠梓": {
+        "pm25": 16.665,
+        "coverage": 0.9873
+      },
+      "橋頭": {
+        "pm25": 18.046,
+        "coverage": 0.971
+      },
+      "汐止": {
+        "pm25": 12.153,
+        "coverage": 0.99
+      },
       "沙鹿": {
         "pm25": 13.867,
         "coverage": 0.9823
+      },
+      "淡水": {
+        "pm25": 10.603,
+        "coverage": 0.9747
+      },
+      "湖口": {
+        "pm25": 11.511,
+        "coverage": 0.9773
+      },
+      "潮州": {
+        "pm25": 15.827,
+        "coverage": 0.9855
       },
       "竹山": {
         "pm25": 16.277,
         "coverage": 0.9857
       },
+      "竹東": {
+        "pm25": 10.84,
+        "coverage": 0.9756
+      },
+      "美濃": {
+        "pm25": 12.892,
+        "coverage": 0.9837
+      },
+      "臺南": {
+        "pm25": 15.866,
+        "coverage": 0.9909
+      },
+      "臺東": {
+        "pm25": 8.174,
+        "coverage": 0.9898
+      },
+      "花蓮": {
+        "pm25": 7.866,
+        "coverage": 0.9911
+      },
       "苗栗": {
         "pm25": 12.37,
         "coverage": 0.9901
+      },
+      "菜寮": {
+        "pm25": 11.101,
+        "coverage": 0.9795
+      },
+      "萬華": {
+        "pm25": 11.215,
+        "coverage": 0.9905
       },
       "西屯": {
         "pm25": 13.324,
         "coverage": 0.9792
       },
+      "觀音": {
+        "pm25": 12.162,
+        "coverage": 0.9642
+      },
       "豐原": {
         "pm25": 11.925,
         "coverage": 0.9887
+      },
+      "金門": {
+        "pm25": 17.337,
+        "coverage": 0.9857
+      },
+      "關山": {
+        "pm25": 7.167,
+        "coverage": 0.9868
+      },
+      "陽明": {
+        "pm25": 6.942,
+        "coverage": 0.9803
+      },
+      "馬公": {
+        "pm25": 11.84,
+        "coverage": 0.9626
+      },
+      "馬祖": {
+        "pm25": 14.952,
+        "coverage": 0.9916
+      },
+      "龍潭": {
+        "pm25": 11.707,
+        "coverage": 0.9782
       }
     }
   },
   "methods": {
-    "facility_score": "每平方公里的五大超商（含全聯）門市數，取 log(1+x) 後以 29 區做 min-max 轉為 0–100。",
-    "public_service_score": "每萬人的健保特約醫院與診所數，以 29 區做 min-max 轉為 0–100。",
-    "risk_score": "兩項各占一半：土石流潛勢溪流條數取 log(1+x) 後 min-max；每千人年化交通事故件數（A1＋A2）min-max。分數越高風險越高。",
+    "facility_score": "每平方公里的五大超商（含全聯）門市數，取 log(1+x) 後以同一縣市的鄉鎮市區做 min-max 轉為 0–100。",
+    "public_service_score": "每萬人的健保特約醫院與診所數，以同一縣市的鄉鎮市區做 min-max 轉為 0–100。",
+    "risk_score": "兩項各占一半，皆在同一縣市內比較：土石流潛勢溪流條數取 log(1+x) 後 min-max；每千人年化交通事故件數（A1＋A2）min-max。分數越高風險越高。",
     "air_quality_score": "各測站 12 個月 PM2.5 小時值平均（有效時數須達 75%），以區中心點對最近 4 站做反距離平方加權，再以絕對標準轉為 0–100：5 µg/m³（WHO 年均建議值）為 100 分，35 µg/m³（WHO 第一階段過渡目標）為 0 分，線性內插。",
-    "transport_score": "每平方公里公車站位×路線數取 log(1+x) 後 min-max 占 70%；區內臺鐵、高鐵、捷運車站數取 log(1+x) 後 min-max 占 30%。"
+    "transport_score": "皆在同一縣市內比較：每平方公里公車站位×路線數取 log(1+x) 後 min-max 占 70%；區內臺鐵、高鐵、捷運車站數取 log(1+x) 後 min-max 占 30%。"
   },
   "missing_scores": []
 }

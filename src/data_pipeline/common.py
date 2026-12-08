@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import json
 import math
 import os
+import re
 import unicodedata
 from collections.abc import Iterable, Sequence
 from pathlib import Path
@@ -10,12 +12,24 @@ from src.config import BASE_DIR
 
 RAW_DIR = BASE_DIR / "data" / "raw"
 PROCESSED_DIR = BASE_DIR / "data" / "processed"
+# Unsimplified nationwide boundaries, gzipped (F-06); properties: town_code, county, district.
+RAW_GEOJSON = "districts.geojson.gz"
 
-CITY = "臺中市"
-# Display prefix used by the app, resolver aliases and API (kept for compatibility).
-APP_CITY = "台中市"
+# The 22 counties/cities as spelled in the MOI boundary data (TOWN_MOI COUNTYNAME).
+COUNTIES = (
+    "臺北市", "新北市", "桃園市", "臺中市", "臺南市", "高雄市", "基隆市", "新竹市", "嘉義市",
+    "新竹縣", "苗栗縣", "彰化縣", "南投縣", "雲林縣", "嘉義縣", "屏東縣", "宜蘭縣", "花蓮縣",
+    "臺東縣", "澎湖縣", "金門縣", "連江縣",
+)
+_TAI_VARIANTS = {county.replace("臺", "台"): county for county in COUNTIES if "臺" in county}
 
 EARTH_RADIUS_KM = 6371.0088
+
+
+def read_raw_geojson(raw_dir: Path = RAW_DIR) -> dict:
+    import gzip
+
+    return json.loads(gzip.decompress((raw_dir / RAW_GEOJSON).read_bytes()).decode("utf-8"))
 
 
 def load_env(path: Path = BASE_DIR / ".env") -> None:
@@ -38,21 +52,46 @@ def require_env(name: str) -> str:
     return value
 
 
+def display_county(county: str) -> str:
+    """The app spells county names with 台 (台中市), as the Taichung-only version did."""
+    return county.replace("臺", "台")
+
+
 def normalize_text(value: object) -> str:
-    """NFKC (full-width digits to ASCII), strip, and unify 台 -> 臺 for the city prefix."""
+    """NFKC (full-width digits to ASCII), strip, and unify 台 -> 臺 in county names."""
     text = unicodedata.normalize("NFKC", str(value or "")).strip()
-    return text.replace("台中市", CITY)
+    for variant, county in _TAI_VARIANTS.items():
+        text = text.replace(variant, county)
+    return text
 
 
-def match_district(address: object, districts: Sequence[str]) -> str | None:
-    """Return the district whose name directly follows the city prefix, e.g. 臺中市西屯區... -> 西屯區."""
-    text = normalize_text(address)
-    if not text.startswith(CITY):
-        return None
-    rest = text[len(CITY):]
-    for district in districts:
-        if rest.startswith(district):
-            return district
+TownIndex = dict[str, list[tuple[str, str]]]
+
+
+def town_index(towns: Iterable[tuple[str, str, str]]) -> TownIndex:
+    """county -> [(district, town_code)], longest district name first so 東勢區 wins over 東區."""
+    index: TownIndex = {}
+    for county, district, code in towns:
+        index.setdefault(county, []).append((district, code))
+    for entries in index.values():
+        entries.sort(key=lambda entry: -len(entry[0]))
+    return index
+
+
+def match_town(address: object, index: TownIndex) -> str | None:
+    """Town code of the county + district at the start of an address, e.g. 臺中市西屯區... -> 66000060.
+
+    A leading postal code (e.g. 407臺中市...) is ignored. Addresses under pre-2010 county names
+    (臺中縣、臺北縣...) do not match any current county and are dropped.
+    """
+    text = re.sub(r"^\d+", "", normalize_text(address))
+    for county, entries in index.items():
+        if text.startswith(county):
+            rest = text[len(county):]
+            for district, code in entries:
+                if rest.startswith(district):
+                    return code
+            return None
     return None
 
 
@@ -90,6 +129,28 @@ def polygon_area_centroid(rings: Sequence[Sequence[Sequence[float]]]) -> tuple[f
     return abs(total), sx / total, sy / total
 
 
+def district_centre(rings: Sequence[Sequence[Sequence[float]]]) -> tuple[float, float, float]:
+    """Area (km^2) and a centre point (lon, lat) that lies inside the district.
+
+    Normally the area-weighted centroid. When that falls outside every polygon, e.g. 高雄市旗津區,
+    whose remote islands (東沙、太平島) pull the centroid into the sea, use the centroid of the
+    largest polygon instead.
+    """
+    area, lon, lat = polygon_area_centroid(rings)
+    polygons = rings_to_multipolygon(rings)
+    feature = {"properties": {"town_code": "x"}, "geometry": {"coordinates": polygons}}
+    if assign_points([lon], [lat], [feature]) == ["x"]:
+        return area, lon, lat
+
+    def polygon_area(polygon: list) -> float:
+        outer, *holes = polygon
+        return polygon_area_centroid([outer[::-1]] + [hole[::-1] for hole in holes])[0]
+
+    largest = max(polygons, key=polygon_area)
+    _, lon, lat = polygon_area_centroid([largest[0][::-1]] + [hole[::-1] for hole in largest[1:]])
+    return area, lon, lat
+
+
 def rings_to_multipolygon(rings: Sequence[Sequence[Sequence[float]]], digits: int = 6) -> list:
     """Group shapefile rings into GeoJSON MultiPolygon coordinates.
 
@@ -107,8 +168,13 @@ def rings_to_multipolygon(rings: Sequence[Sequence[Sequence[float]]], digits: in
     return polygons
 
 
-def assign_points(lons: Sequence[float], lats: Sequence[float], features: Sequence[dict]) -> list[str | None]:
-    """Name of the district polygon containing each point (even-odd rule), or None."""
+def assign_points(
+    lons: Sequence[float], lats: Sequence[float], features: Sequence[dict], key: str = "town_code"
+) -> list[str | None]:
+    """``properties[key]`` of the polygon containing each point (even-odd rule), or None.
+
+    Use the town code, not the district name: names repeat across counties (東區、大安區...).
+    """
     import numpy as np
 
     px, py = np.asarray(lons, dtype=float), np.asarray(lats, dtype=float)
@@ -132,7 +198,7 @@ def assign_points(lons: Sequence[float], lats: Sequence[float], features: Sequen
                 cross_x = (x2 - x1) * (y - y1) / (y2 - y1) + x1
             inside = (straddles & (x < cross_x)).sum(axis=1) % 2 == 1
             for i in idx[inside]:
-                result[i] = feature["properties"]["district"]
+                result[i] = feature["properties"][key]
     return result
 
 

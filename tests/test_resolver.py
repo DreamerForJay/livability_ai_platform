@@ -1,7 +1,7 @@
 import pytest
 import pandas as pd
 
-from src.resolver import resolve_address
+from src.resolver import resolve_address, suggested_queries
 
 
 def test_resolve_address_matches_district():
@@ -76,3 +76,57 @@ def test_resolve_address_does_not_guess_ambiguous_names(query):
 def test_resolve_address_alias_before_short_name():
     match = resolve_address("北屯好市多", _taichung_df())
     assert match.matched_by == "地標別名：北屯好市多"
+
+
+def _national_df():
+    names = [
+        "台中市西屯區", "台中市大安區", "台中市東區", "台中市北區", "台中市中區",
+        "台北市大安區", "台北市中正區", "基隆市中正區", "新竹市東區", "新竹市北區",
+        "新竹縣竹北市", "台東縣臺東市", "台南市中西區", "雲林縣臺西鄉",
+    ]
+    return pd.DataFrame({"region_name": names})
+
+
+@pytest.mark.parametrize(
+    ("query", "county", "expected"),
+    [
+        ("台北市大安區", "台中市", "台北市大安區"),  # county in the query wins
+        ("臺北市大安區復興南路", None, "台北市大安區"),
+        ("大安區", "台中市", "台中市大安區"),  # selected county first
+        ("大安區", "台北市", "台北市大安區"),
+        ("竹北", "台中市", "新竹縣竹北市"),  # short name with 市 suffix, found nationwide
+        ("竹北市光明六路", "台中市", "新竹縣竹北市"),
+        ("台東市", "台中市", "台東縣臺東市"),  # official names keep 臺
+        ("台東縣臺東市", "台中市", "台東縣臺東市"),
+        ("台西", "台中市", "雲林縣臺西鄉"),
+        ("新竹市東區", "台中市", "新竹市東區"),
+        ("中西區", "台中市", "台南市中西區"),
+        ("逢甲夜市", "台北市", "台中市西屯區"),
+    ],
+)
+def test_resolve_address_across_counties(query, county, expected):
+    match = resolve_address(query, _national_df(), county)
+    assert match is not None
+    assert match.region_name == expected
+
+
+@pytest.mark.parametrize(
+    ("query", "county"),
+    [
+        ("中正區", "台中市"),  # in 台北市 and 基隆市: ambiguous outside those counties
+        ("東區", "台北市"),  # in 台中市 and 新竹市
+        ("台北市西屯區", "台中市"),  # the query names a county that has no such district
+        ("逢甲夜市", None),  # alias exists, but only when its region is in the data
+    ],
+)
+def test_resolve_address_does_not_guess_across_counties(query, county):
+    df = _national_df()
+    if query == "逢甲夜市":
+        df = df[df["region_name"] != "台中市西屯區"]
+    assert resolve_address(query, df, county) is None
+
+
+def test_suggested_queries_for_other_counties_use_their_districts():
+    names = ["台北市大安區", "台北市中正區", "台北市信義區", "台北市士林區", "台北市北投區"]
+    assert suggested_queries("台北市", names) == ["台北市大安區", "台北市中正區", "台北市信義區", "士林", "北投"]
+    assert suggested_queries("台中市", names)[0] == "逢甲夜市"

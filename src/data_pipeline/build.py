@@ -1,5 +1,8 @@
 """Turn data/raw/ into district scores (F-01 step 2). Reads local files only, no network.
 
+Metrics are computed for every town in Taiwan; min-max scaling is done within each county, so
+scores compare a district with the other districts of the same county (F-06 phase 1).
+
 Usage: python -m src.data_pipeline.build
 Outputs in data/processed/:
   regions.csv          columns used by the app (scores 0-100)
@@ -16,22 +19,23 @@ from pathlib import Path
 import pandas as pd
 
 from src.data_pipeline.common import (
-    APP_CITY,
     EARTH_RADIUS_KM,
     PROCESSED_DIR,
     RAW_DIR,
     assign_points,
+    display_county,
+    read_raw_geojson,
     simplify_geojson,
 )
 
 SCORE_COLUMNS = ["air_quality_score", "facility_score", "transport_score", "public_service_score", "risk_score"]
-OUTPUT_COLUMNS = ["region_id", "region_name", *SCORE_COLUMNS, "latitude", "longitude", "population"]
+OUTPUT_COLUMNS = ["region_id", "region_name", "county", *SCORE_COLUMNS, "latitude", "longitude", "population"]
 
 # Air: a station needs valid PM2.5 for at least 75% of the hours in the window.
 AIR_MIN_COVERAGE = 0.75
 IDW_NEIGHBOURS = 4
 IDW_POWER = 2
-# PM2.5 varies by only ~2 µg/m3 across Taichung, so min-max would exaggerate it. Use an absolute
+# PM2.5 varies by only ~2 µg/m3 within a county such as Taichung, so min-max would exaggerate it. Use an absolute
 # scale instead: WHO 2021 annual guideline (5) = 100, WHO interim target 1 (35) = 0.
 PM25_BEST, PM25_WORST = 5.0, 35.0
 # Transport: bus service density carries most of the weight; few districts have rail stations.
@@ -41,10 +45,10 @@ BUS_WEIGHT, RAIL_WEIGHT = 0.7, 0.3
 MEDICAL_CONTRACT_TYPES = {"1", "2", "3", "4"}
 
 METHODS = {
-    "facility_score": "每平方公里的五大超商（含全聯）門市數，取 log(1+x) 後以 29 區做 min-max 轉為 0–100。",
-    "public_service_score": "每萬人的健保特約醫院與診所數，以 29 區做 min-max 轉為 0–100。",
+    "facility_score": "每平方公里的五大超商（含全聯）門市數，取 log(1+x) 後以同一縣市的鄉鎮市區做 min-max 轉為 0–100。",
+    "public_service_score": "每萬人的健保特約醫院與診所數，以同一縣市的鄉鎮市區做 min-max 轉為 0–100。",
     "risk_score": (
-        "兩項各占一半：土石流潛勢溪流條數取 log(1+x) 後 min-max；"
+        "兩項各占一半，皆在同一縣市內比較：土石流潛勢溪流條數取 log(1+x) 後 min-max；"
         "每千人年化交通事故件數（A1＋A2）min-max。分數越高風險越高。"
     ),
     "air_quality_score": (
@@ -52,7 +56,7 @@ METHODS = {
         "再以絕對標準轉為 0–100：5 µg/m³（WHO 年均建議值）為 100 分，35 µg/m³（WHO 第一階段過渡目標）為 0 分，線性內插。"
     ),
     "transport_score": (
-        "每平方公里公車站位×路線數取 log(1+x) 後 min-max 占 70%；"
+        "皆在同一縣市內比較：每平方公里公車站位×路線數取 log(1+x) 後 min-max 占 70%；"
         "區內臺鐵、高鐵、捷運車站數取 log(1+x) 後 min-max 占 30%。"
     ),
 }
@@ -98,31 +102,38 @@ def idw(lat: float, lon: float, stations: pd.DataFrame, value: str) -> float:
     return float((stations.loc[nearest.index, value] * weights).sum() / weights.sum())
 
 
-def _count_by_district(df: pd.DataFrame, districts: pd.Index) -> pd.Series:
-    return df.groupby("district").size().reindex(districts, fill_value=0)
+def _count_by_town(df: pd.DataFrame, towns: pd.Index) -> pd.Series:
+    return df.groupby("town_code").size().reindex(towns, fill_value=0)
+
+
+def min_max_by_county(metrics: pd.DataFrame, column: str, **kwargs) -> pd.Series:
+    """min_max within each county, so every county has its own 0-100 range."""
+    return metrics.groupby("county")[column].transform(lambda s: min_max(s, **kwargs))
 
 
 def compute_metrics(raw_dir: Path = RAW_DIR) -> tuple[pd.DataFrame, dict]:
     sources = json.loads((raw_dir / "sources.json").read_text(encoding="utf-8"))
-    districts = pd.read_csv(raw_dir / "districts.csv", dtype={"town_code": str}).set_index("district")
+    districts = pd.read_csv(raw_dir / "districts.csv", dtype={"town_code": str}).set_index("town_code")
     index = districts.index
 
-    population = pd.read_csv(raw_dir / "population.csv").groupby("district")["people_total"].sum().reindex(index)
+    population = (
+        pd.read_csv(raw_dir / "population.csv", dtype={"town_code": str}).groupby("town_code")["people_total"].sum().reindex(index)
+    )
 
-    stores = _count_by_district(pd.read_csv(raw_dir / "convenience_stores.csv", dtype=str), index)
+    stores = _count_by_town(pd.read_csv(raw_dir / "convenience_stores.csv", dtype=str), index)
 
     medical = pd.read_csv(raw_dir / "medical_institutions.csv", dtype=str)
     as_of = sources["medical"]["retrieved_at"][:10].replace("-", "")
     end = medical["終止合約或歇業日期"].fillna("")
     active = medical[medical["特約類別"].isin(MEDICAL_CONTRACT_TYPES) & ((end == "") | (end > as_of))]
-    medical_count = _count_by_district(active, index)
+    medical_count = _count_by_town(active, index)
 
-    debris = _count_by_district(pd.read_csv(raw_dir / "debris_flow_streams.csv", dtype=str), index)
+    debris = _count_by_town(pd.read_csv(raw_dir / "debris_flow_streams.csv", dtype=str), index)
 
     accidents = pd.read_csv(raw_dir / "traffic_accidents.csv.gz", dtype=str)
     dates = pd.to_datetime(accidents["發生日期"], format="%Y%m%d")
     days = (dates.max() - dates.min()).days + 1
-    accident_count = _count_by_district(accidents, index)
+    accident_count = _count_by_town(accidents, index)
 
     hourly = pd.read_csv(raw_dir / "air_pm25_hourly.csv.gz", dtype=str)
     air_stations = pd.read_csv(raw_dir / "air_stations.csv", dtype=str).set_index("sitename")
@@ -132,17 +143,18 @@ def compute_metrics(raw_dir: Path = RAW_DIR) -> tuple[pd.DataFrame, dict]:
         [idw(r.centroid_lat, r.centroid_lon, pm25, "pm25") for r in districts.itertuples()], index=index
     )
 
-    features = json.loads((raw_dir / "districts.geojson").read_text(encoding="utf-8"))["features"]
+    features = read_raw_geojson(raw_dir)["features"]
     transit = pd.read_csv(raw_dir / "transit_stations.csv")
-    transit["district"] = assign_points(transit["lon"], transit["lat"], features)
+    transit["town_code"] = assign_points(transit["lon"], transit["lat"], features)
     bus = transit[transit["kind"] == "bus"]
-    bus_route_stops = bus.groupby("district")["routes"].sum().reindex(index, fill_value=0)
-    bus_stations = _count_by_district(bus, index)
-    rail_stations = _count_by_district(transit[transit["kind"] != "bus"], index)
+    bus_route_stops = bus.groupby("town_code")["routes"].sum().reindex(index, fill_value=0)
+    bus_stations = _count_by_town(bus, index)
+    rail_stations = _count_by_town(transit[transit["kind"] != "bus"], index)
 
     metrics = pd.DataFrame(
         {
-            "town_code": districts["town_code"],
+            "county": districts["county"],
+            "district": districts["district"],
             "area_km2": districts["area_km2"],
             "population": population,
             "stores": stores,
@@ -172,19 +184,22 @@ def compute_metrics(raw_dir: Path = RAW_DIR) -> tuple[pd.DataFrame, dict]:
 
 def compute_scores(metrics: pd.DataFrame) -> pd.DataFrame:
     risk = (
-        min_max(metrics["debris_flow_streams"], log=True) + min_max(metrics["accidents_per_1k_per_year"])
+        min_max_by_county(metrics, "debris_flow_streams", log=True)
+        + min_max_by_county(metrics, "accidents_per_1k_per_year")
     ) / 2
+    county = metrics["county"].map(display_county)
     scores = pd.DataFrame(
         {
-            "region_id": metrics["town_code"],
-            "region_name": APP_CITY + metrics.index,
+            "region_id": metrics.index,
+            "region_name": county + metrics["district"],
+            "county": county,
             "air_quality_score": pm25_score(metrics["pm25_ugm3"]),
-            "facility_score": min_max(metrics["stores_per_km2"], log=True),
+            "facility_score": min_max_by_county(metrics, "stores_per_km2", log=True),
             "transport_score": (
-                BUS_WEIGHT * min_max(metrics["bus_route_stops_per_km2"], log=True)
-                + RAIL_WEIGHT * min_max(metrics["rail_stations"], log=True)
+                BUS_WEIGHT * min_max_by_county(metrics, "bus_route_stops_per_km2", log=True)
+                + RAIL_WEIGHT * min_max_by_county(metrics, "rail_stations", log=True)
             ).round(2),
-            "public_service_score": min_max(metrics["medical_per_10k"]),
+            "public_service_score": min_max_by_county(metrics, "medical_per_10k"),
             "risk_score": risk.round(2),
             "latitude": metrics["latitude"],
             "longitude": metrics["longitude"],
@@ -200,11 +215,12 @@ MAP_TOLERANCE_DEG = 0.0003
 
 def build_map_geojson(raw_dir: Path = RAW_DIR) -> dict:
     """Simplified boundaries keyed by the app's region name (properties.region_name)."""
-    geojson = json.loads((raw_dir / "districts.geojson").read_text(encoding="utf-8"))
+    geojson = read_raw_geojson(raw_dir)
     simplified = simplify_geojson(geojson, MAP_TOLERANCE_DEG)
     for feature in simplified["features"]:
         props = feature["properties"]
-        feature["properties"] = {"region_id": props["town_code"], "region_name": APP_CITY + props["district"]}
+        county = display_county(props["county"])
+        feature["properties"] = {"region_id": props["town_code"], "region_name": county + props["district"], "county": county}
     return simplified
 
 
@@ -213,7 +229,7 @@ def main() -> None:
     scores = compute_scores(metrics)
     PROCESSED_DIR.mkdir(parents=True, exist_ok=True)
     scores.to_csv(PROCESSED_DIR / "regions.csv", index=False, lineterminator="\n")
-    metrics.reset_index().rename(columns={"index": "district"}).to_csv(
+    metrics.reset_index().to_csv(
         PROCESSED_DIR / "regions_metrics.csv", index=False, lineterminator="\n"
     )
     (PROCESSED_DIR / "districts.geojson").write_text(
@@ -224,7 +240,7 @@ def main() -> None:
     (PROCESSED_DIR / "regions_meta.json").write_text(
         json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n"
     )
-    print(f"wrote {len(scores)} regions; missing scores: {missing or 'none'}")
+    print(f"wrote {len(scores)} regions in {scores['county'].nunique()} counties; missing scores: {missing or 'none'}")
 
 
 if __name__ == "__main__":
