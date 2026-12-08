@@ -637,7 +637,7 @@ def render_map(df: pd.DataFrame, focus_region: str | None = None) -> None:
         )
 
     fig.update_layout(map_style="open-street-map", margin=dict(l=0, r=0, t=0, b=0), showlegend=False)
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, width="stretch")
 
 
 def render_address_search(ranked_df: pd.DataFrame) -> str | None:
@@ -719,7 +719,7 @@ def render_breakdown(selected_row: pd.Series, weights: dict[str, float]) -> None
         ]
     )
     bar.update_layout(height=320, margin=dict(l=20, r=20, t=20, b=20), yaxis_title="加權貢獻")
-    st.plotly_chart(bar, use_container_width=True)
+    st.plotly_chart(bar, width="stretch")
 
 
 def render_rankings(ranked_df: pd.DataFrame) -> None:
@@ -736,7 +736,7 @@ def render_rankings(ranked_df: pd.DataFrame) -> None:
             "risk_score",
         ]
     ].rename(columns=METRIC_LABELS)
-    st.dataframe(display_df, use_container_width=True, hide_index=True)
+    st.dataframe(display_df, width="stretch", hide_index=True)
 
 
 def render_ai_panel(ranked_df: pd.DataFrame) -> None:
@@ -803,7 +803,7 @@ def render_compare(ranked_df: pd.DataFrame) -> None:
         color_discrete_sequence=["#1d4e89", "#2a9d8f", "#e76f51"],
     )
     fig.update_layout(height=430, margin=dict(l=20, r=20, t=20, b=20))
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, width="stretch")
     st.markdown(
         f'<div class="card"><div class="panel-title">比較結論</div><div class="panel-copy">{compare_regions(compare_df)}</div></div>',
         unsafe_allow_html=True,
