@@ -37,3 +37,13 @@ def test_every_landmark_alias_points_to_a_region_in_the_data():
 def test_suggested_queries_resolve():
     df = load_regions()
     assert all(resolve_address(query, df) for query in suggested_queries())
+
+
+def test_map_boundaries_match_regions():
+    from src.data_loader import load_district_geojson
+
+    features = load_district_geojson()["features"]
+    by_name = {f["properties"]["region_name"]: f["properties"]["region_id"] for f in features}
+    regions = load_regions()
+    assert by_name == dict(zip(regions["region_name"], regions["region_id"].astype(str)))
+    assert all(f["geometry"]["coordinates"] for f in features)

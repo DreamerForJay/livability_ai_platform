@@ -15,6 +15,8 @@ from src.data_pipeline.common import (
     match_district,
     polygon_area_centroid,
     rings_to_multipolygon,
+    simplify_geojson,
+    simplify_ring,
 )
 
 DISTRICTS = ["中區", "東區", "東勢區", "西屯區"]
@@ -203,3 +205,32 @@ def test_load_env(tmp_path, monkeypatch):
     assert os.environ["PIPELINE_TEST_C"] == "existing"
     monkeypatch.delenv("PIPELINE_TEST_A")
     monkeypatch.delenv("PIPELINE_TEST_B")
+
+
+def test_simplify_ring_drops_near_collinear_points():
+    # a 1° square whose edges carry tiny wiggles (1e-5°) that are below the tolerance
+    ring = [[0, 0], [0.5, 0.00001], [1, 0], [1, 0.5], [1, 1], [0.5, 1], [0, 1], [0, 0.5], [0, 0]]
+    simplified = simplify_ring(ring, tolerance=0.001)
+    assert simplified[0] == simplified[-1] == [0, 0]
+    assert sorted(map(tuple, simplified[:-1])) == [(0, 0), (0, 1), (1, 0), (1, 1)]
+
+
+def test_simplify_ring_keeps_real_corners():
+    ring = [[0, 0], [1, 0], [1, 1], [0.5, 0.2], [0, 1], [0, 0]]  # a notch at (0.5, 0.2)
+    assert [0.5, 0.2] in simplify_ring(ring, tolerance=0.01)
+
+
+def test_simplify_geojson_drops_collapsed_polygons():
+    big = [[[0, 0], [0, 1], [1, 1], [1, 0], [0, 0]]]
+    # 6-point sliver narrower than the tolerance: simplifies to fewer than 4 points
+    sliver = [[[5, 5], [5.1, 5.00001], [5.2, 5], [5.1, 4.99999], [5.05, 5.000005], [5, 5]]]
+    geojson = {"features": [{"properties": {"x": 1}, "geometry": {"type": "MultiPolygon", "coordinates": [big, sliver]}}]}
+    out = simplify_geojson(geojson, tolerance=0.001)
+    assert out["features"][0]["properties"] == {"x": 1}
+    assert len(out["features"][0]["geometry"]["coordinates"]) == 1
+
+
+@pytest.mark.skipif(not (RAW_DIR / "districts.geojson").exists(), reason="data/raw not fetched")
+def test_committed_map_geojson_matches_raw_data():
+    committed = json.loads((PROCESSED_DIR / "districts.geojson").read_text(encoding="utf-8"))
+    assert committed == build.build_map_geojson()

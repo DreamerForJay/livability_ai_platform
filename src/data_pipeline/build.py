@@ -5,6 +5,7 @@ Outputs in data/processed/:
   regions.csv          columns used by the app (scores 0-100)
   regions_metrics.csv  the raw metric behind every score, for tracing
   regions_meta.json    sources, periods and the scoring method of each indicator
+  districts.geojson    simplified district boundaries for the map (F-04)
 """
 from __future__ import annotations
 
@@ -14,7 +15,14 @@ from pathlib import Path
 
 import pandas as pd
 
-from src.data_pipeline.common import APP_CITY, EARTH_RADIUS_KM, PROCESSED_DIR, RAW_DIR, assign_points
+from src.data_pipeline.common import (
+    APP_CITY,
+    EARTH_RADIUS_KM,
+    PROCESSED_DIR,
+    RAW_DIR,
+    assign_points,
+    simplify_geojson,
+)
 
 SCORE_COLUMNS = ["air_quality_score", "facility_score", "transport_score", "public_service_score", "risk_score"]
 OUTPUT_COLUMNS = ["region_id", "region_name", *SCORE_COLUMNS, "latitude", "longitude", "population"]
@@ -186,6 +194,20 @@ def compute_scores(metrics: pd.DataFrame) -> pd.DataFrame:
     return scores[OUTPUT_COLUMNS].sort_values("region_id").reset_index(drop=True)
 
 
+# ~30 m; keeps district shapes at city zoom while cutting vertices from ~47k to a few thousand.
+MAP_TOLERANCE_DEG = 0.0003
+
+
+def build_map_geojson(raw_dir: Path = RAW_DIR) -> dict:
+    """Simplified boundaries keyed by the app's region name (properties.region_name)."""
+    geojson = json.loads((raw_dir / "districts.geojson").read_text(encoding="utf-8"))
+    simplified = simplify_geojson(geojson, MAP_TOLERANCE_DEG)
+    for feature in simplified["features"]:
+        props = feature["properties"]
+        feature["properties"] = {"region_id": props["town_code"], "region_name": APP_CITY + props["district"]}
+    return simplified
+
+
 def main() -> None:
     metrics, meta = compute_metrics()
     scores = compute_scores(metrics)
@@ -193,6 +215,9 @@ def main() -> None:
     scores.to_csv(PROCESSED_DIR / "regions.csv", index=False, lineterminator="\n")
     metrics.reset_index().rename(columns={"index": "district"}).to_csv(
         PROCESSED_DIR / "regions_metrics.csv", index=False, lineterminator="\n"
+    )
+    (PROCESSED_DIR / "districts.geojson").write_text(
+        json.dumps(build_map_geojson(), ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf-8", newline="\n"
     )
     missing = [c for c in SCORE_COLUMNS if scores[c].isna().any()]
     meta.update(methods=METHODS, missing_scores=missing)

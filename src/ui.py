@@ -6,7 +6,7 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from src.config import DEFAULT_WEIGHTS
-from src.data_loader import load_regions
+from src.data_loader import load_district_geojson, load_regions
 from src.resolver import resolve_address, suggested_queries
 from src.scoring import build_breakdown, calculate_livability_score
 from src.summary import (
@@ -628,19 +628,22 @@ def render_section_banner(kicker: str, title: str, description: str) -> None:
     )
 
 
-def render_map(df: pd.DataFrame, focus_region: str | None = None) -> None:
-    plot_df = df.copy()
-    plot_df["marker_size"] = plot_df["population"] / 12000
-    plot_df["focus"] = plot_df["region_name"].eq(focus_region) if focus_region else False
+# Centre and zoom that fit all 29 districts, including 和平區 in the east.
+MAP_CENTER = {"lat": 24.22, "lon": 120.93}
+MAP_ZOOM = 8.8
 
-    fig = px.scatter_map(
-        plot_df,
-        lat="latitude",
-        lon="longitude",
+
+def render_map(df: pd.DataFrame, focus_region: str | None = None) -> None:
+    geojson = load_district_geojson()
+    fig = px.choropleth_map(
+        df,
+        geojson=geojson,
+        locations="region_name",
+        featureidkey="properties.region_name",
         color="livability_score",
-        size="marker_size",
         hover_name="region_name",
         hover_data={
+            "region_name": False,
             "livability_score": True,
             "air_quality_score": True,
             "facility_score": True,
@@ -648,19 +651,33 @@ def render_map(df: pd.DataFrame, focus_region: str | None = None) -> None:
             "public_service_score": True,
             "risk_score": True,
             "population": True,
-            "marker_size": False,
-            "latitude": False,
-            "longitude": False,
-            "focus": False,
         },
         labels=COLUMN_LABELS,
         color_continuous_scale="Tealgrn",
-        zoom=10,
+        center=MAP_CENTER,
+        zoom=MAP_ZOOM,
+        opacity=0.75,
         height=520,
     )
+    fig.update_traces(marker_line_color="white", marker_line_width=0.8)
 
     if focus_region:
-        focus_df = plot_df[plot_df["region_name"] == focus_region]
+        focus_df = df[df["region_name"] == focus_region]
+        # outline only: a transparent fill with a thick red border on top of the coloured map
+        fig.add_trace(
+            go.Choroplethmap(
+                geojson=geojson,
+                locations=focus_df["region_name"],
+                featureidkey="properties.region_name",
+                z=[1] * len(focus_df),
+                colorscale=[[0, "rgba(0,0,0,0)"], [1, "rgba(0,0,0,0)"]],
+                showscale=False,
+                marker_line_color="#d1495b",
+                marker_line_width=3,
+                hoverinfo="skip",
+                name="查詢位置",
+            )
+        )
         fig.add_trace(
             go.Scattermap(
                 lat=focus_df["latitude"],
@@ -668,7 +685,8 @@ def render_map(df: pd.DataFrame, focus_region: str | None = None) -> None:
                 mode="markers+text",
                 text=focus_df["region_name"],
                 textposition="top right",
-                marker=go.scattermap.Marker(size=22, color="#d1495b"),
+                marker=go.scattermap.Marker(size=12, color="#d1495b"),
+                hoverinfo="skip",
                 name="查詢位置",
             )
         )

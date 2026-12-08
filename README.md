@@ -248,7 +248,8 @@ pip install -r requirements.txt
 │  └─ processed/
 │     ├─ regions.csv
 │     ├─ regions_metrics.csv
-│     └─ regions_meta.json
+│     ├─ regions_meta.json
+│     └─ districts.geojson
 ├─ src/
 │  ├─ __init__.py
 │  ├─ services.py

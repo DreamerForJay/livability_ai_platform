@@ -111,3 +111,29 @@ def test_app_handles_search_alias_missing_from_data(tmp_path, monkeypatch):
     at = AppTest.from_file("app.py", default_timeout=60).run()
     assert not at.exception
     assert any("無法精準比對" in w.value for w in at.warning)
+
+
+def _map_spec(app):
+    charts = [json.loads(chart.proto.spec) for chart in app.get("plotly_chart")]
+    maps = [spec for spec in charts if any(t.get("type") == "choroplethmap" for t in spec["data"])]
+    assert len(maps) == 1
+    return maps[0]
+
+
+def test_map_colours_every_district(app):
+    spec = _map_spec(app)
+    main = spec["data"][0]
+    assert main["type"] == "choroplethmap"
+    assert main["featureidkey"] == "properties.region_name"
+    assert len(main["locations"]) == 29
+    # every location must have a polygon, otherwise that district is silently missing from the map
+    names = {f["properties"]["region_name"] for f in main["geojson"]["features"]}
+    assert set(main["locations"]) <= names
+
+
+def test_map_outlines_queried_region(app):
+    # default search 逢甲夜市 resolves to 台中市西屯區
+    spec = _map_spec(app)
+    outlines = [t for t in spec["data"][1:] if t.get("type") == "choroplethmap"]
+    assert [list(t["locations"]) for t in outlines] == [["台中市西屯區"]]
+    assert outlines[0]["marker"]["line"]["width"] == 3

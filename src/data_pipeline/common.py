@@ -134,3 +134,49 @@ def assign_points(lons: Sequence[float], lats: Sequence[float], features: Sequen
             for i in idx[inside]:
                 result[i] = feature["properties"]["district"]
     return result
+
+
+def simplify_ring(ring: Sequence[Sequence[float]], tolerance: float) -> list[list[float]]:
+    """Douglas-Peucker simplification of a closed ring (first point == last point), in degrees."""
+    points = [list(p) for p in ring]
+    if len(points) <= 4:
+        return points
+    keep = [False] * len(points)
+    keep[0] = keep[-1] = True
+    # split the closed ring at its farthest point from the start, so both halves have distinct ends
+    x0, y0 = points[0]
+    far = max(range(1, len(points) - 1), key=lambda i: (points[i][0] - x0) ** 2 + (points[i][1] - y0) ** 2)
+    keep[far] = True
+    stack = [(0, far), (far, len(points) - 1)]
+    while stack:
+        start, end = stack.pop()
+        (ax, ay), (bx, by) = points[start], points[end]
+        dx, dy = bx - ax, by - ay
+        length = math.hypot(dx, dy)
+        best, best_index = 0.0, -1
+        for i in range(start + 1, end):
+            px, py = points[i]
+            if length == 0:
+                distance = math.hypot(px - ax, py - ay)
+            else:
+                distance = abs(dy * px - dx * py + bx * ay - by * ax) / length
+            if distance > best:
+                best, best_index = distance, i
+        if best > tolerance:
+            keep[best_index] = True
+            stack.extend([(start, best_index), (best_index, end)])
+    return [p for p, k in zip(points, keep) if k]
+
+
+def simplify_geojson(geojson: dict, tolerance: float, digits: int = 5) -> dict:
+    """Simplify every ring; rings that collapse below 4 points (tiny islands, slivers) are dropped."""
+    features = []
+    for feature in geojson["features"]:
+        polygons = []
+        for polygon in feature["geometry"]["coordinates"]:
+            rings = [[[round(x, digits), round(y, digits)] for x, y in simplify_ring(ring, tolerance)] for ring in polygon]
+            if len(rings[0]) < 4:  # the exterior collapsed: drop the whole polygon with its holes
+                continue
+            polygons.append([rings[0]] + [hole for hole in rings[1:] if len(hole) >= 4])
+        features.append({**feature, "geometry": {"type": "MultiPolygon", "coordinates": polygons}})
+    return {"type": "FeatureCollection", "features": features}

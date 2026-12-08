@@ -5,6 +5,7 @@ from pathlib import Path
 BASE_DIR = Path(__file__).resolve().parent.parent
 DATA_PATH = BASE_DIR / "data" / "processed" / "regions.csv"
 DATA_META_PATH = BASE_DIR / "data" / "processed" / "regions_meta.json"
+GEOJSON_PATH = BASE_DIR / "data" / "processed" / "districts.geojson"
 
 DEFAULT_WEIGHTS = {
     "air_quality_score": 0.25,
