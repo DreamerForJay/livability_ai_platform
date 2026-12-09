@@ -1,6 +1,14 @@
 import pandas as pd
 import pytest
 
+from src import geocoding
+
+
+@pytest.fixture(autouse=True)
+def local_geocoding(monkeypatch):
+    """Never call a real geocoding service in tests, even if GEOCODING_PROVIDER is set in the shell."""
+    monkeypatch.setattr(geocoding, "GEOCODING_PROVIDER", "local")
+
 
 @pytest.fixture
 def sample_regions():

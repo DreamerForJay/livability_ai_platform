@@ -9,7 +9,7 @@ import math
 
 from src.config import DEFAULT_COUNTY, DEFAULT_WEIGHTS
 from src.data_loader import list_counties, load_all_regions, load_district_geojson
-from src.resolver import county_of, resolve_address, suggested_queries
+from src.resolver import county_of, locate_address, suggested_queries
 from src.scoring import build_breakdown, calculate_livability_score
 from src.summary import (
     answer_question,
@@ -782,7 +782,7 @@ def _render_address_search_body(ranked_df: pd.DataFrame, regions: pd.DataFrame) 
         for item in suggestions:
             st.write(f"- 🔎 {item}")
 
-    match = resolve_address(query, regions, county)
+    match = locate_address(query, regions, county)
     if not match:
         st.warning(f"目前無法精準比對該地址，請輸入{county}的行政區名稱，或參考上方的建議查詢。")
         return None

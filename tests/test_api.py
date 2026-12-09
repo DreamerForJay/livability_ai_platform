@@ -5,6 +5,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import src.data_loader
+import src.resolver
 from src.api.app import app
 from src.config import DEFAULT_WEIGHTS
 
@@ -247,3 +248,10 @@ def test_demo_flow(client):
     assert response.status_code == 200
     steps = response.json()["steps"]
     assert steps and all(step["title"] and step["instruction"] for step in steps)
+
+
+def test_resolve_with_geocoding(client, monkeypatch):
+    monkeypatch.setattr(src.resolver, "geocode_region", lambda query: ("台中市北屯區", "某地址, 北屯區, 臺中市"))
+    payload = client.post("/resolve", json={"query": "某某百貨"}).json()
+    assert payload["region_name"] == "台中市北屯區"
+    assert payload["matched_by"].startswith("地址定位")

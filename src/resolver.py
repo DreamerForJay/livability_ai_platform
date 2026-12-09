@@ -6,6 +6,8 @@ from dataclasses import dataclass
 
 import pandas as pd
 
+from src.geocoding import geocode_region
+
 
 @dataclass(frozen=True)
 class AddressMatch:
@@ -143,6 +145,21 @@ def resolve_address(query: str, df: pd.DataFrame, county: str | None = None) -> 
 
     return None
 
+
+
+def locate_address(query: str, df: pd.DataFrame, county: str | None = None) -> AddressMatch | None:
+    """resolve_address, then the geocoding provider for addresses and places it cannot match (F-03).
+
+    With GEOCODING_PROVIDER=local (the default) this is exactly resolve_address.
+    """
+    match = resolve_address(query, df, county)
+    if match or not normalize_query(query):
+        return match
+    found = geocode_region(query.strip())
+    if not found or found[0] not in set(df["region_name"]):
+        return None
+    region_name, display_name = found
+    return AddressMatch(query.strip(), region_name, "中", f"地址定位：{display_name}")
 
 TAICHUNG_SUGGESTIONS = ["逢甲夜市", "草悟道", "台中火車站", "文心森林公園", "台中市西屯區"]
 

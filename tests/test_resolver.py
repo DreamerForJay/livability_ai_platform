@@ -1,7 +1,8 @@
 import pytest
 import pandas as pd
 
-from src.resolver import resolve_address, suggested_queries
+import src.resolver
+from src.resolver import locate_address, resolve_address, suggested_queries
 
 
 def test_resolve_address_matches_district():
@@ -130,3 +131,34 @@ def test_suggested_queries_for_other_counties_use_their_districts():
     names = ["台北市大安區", "台北市中正區", "台北市信義區", "台北市士林區", "台北市北投區"]
     assert suggested_queries("台北市", names) == ["台北市大安區", "台北市中正區", "台北市信義區", "士林", "北投"]
     assert suggested_queries("台中市", names)[0] == "逢甲夜市"
+
+
+TWO_DISTRICTS = pd.DataFrame([{"region_name": "台中市西屯區"}, {"region_name": "台中市北區"}])
+
+
+def test_locate_address_prefers_local_match(monkeypatch):
+    def fail(query):
+        raise AssertionError("local matches must not be geocoded")
+
+    monkeypatch.setattr(src.resolver, "geocode_region", fail)
+    match = locate_address("台中市西屯區福星路", TWO_DISTRICTS)
+    assert match.region_name == "台中市西屯區"
+
+
+def test_locate_address_falls_back_to_geocoding(monkeypatch):
+    monkeypatch.setattr(src.resolver, "geocode_region", lambda query: ("台中市北區", "中友百貨, 北區, 臺中市"))
+    match = locate_address(" 中友百貨 ", TWO_DISTRICTS)
+    assert match.query == "中友百貨"
+    assert match.region_name == "台中市北區"
+    assert match.confidence == "中"
+    assert match.matched_by == "地址定位：中友百貨, 北區, 臺中市"
+
+
+@pytest.mark.parametrize("found", [None, ("台北市信義區", "台北101")])
+def test_locate_address_without_usable_geocoding_result(monkeypatch, found):
+    monkeypatch.setattr(src.resolver, "geocode_region", lambda query: found)
+    assert locate_address("中友百貨", TWO_DISTRICTS) is None
+
+
+def test_locate_address_is_resolve_address_with_local_provider():
+    assert locate_address("中友百貨", TWO_DISTRICTS) is None
