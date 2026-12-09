@@ -124,9 +124,21 @@ def test_app_handles_search_alias_missing_from_data(tmp_path, monkeypatch):
     assert any("無法精準比對" in w.value for w in at.warning)
 
 
-def _map_spec(app):
+def _maps(app):
     charts = [json.loads(chart.proto.spec) for chart in app.get("plotly_chart")]
-    maps = [spec for spec in charts if any(t.get("type") == "choroplethmap" for t in spec["data"])]
+    return [spec for spec in charts if any(t.get("type") == "choroplethmap" for t in spec["data"])]
+
+
+def _map_spec(app):
+    """The overview map: the only map coloured by score."""
+    maps = [spec for spec in _maps(app) if "coloraxis" in spec["layout"]]
+    assert len(maps) == 1
+    return maps[0]
+
+
+def _locator_spec(app):
+    """The small map beside the search box."""
+    maps = [spec for spec in _maps(app) if "coloraxis" not in spec["layout"]]
     assert len(maps) == 1
     return maps[0]
 
@@ -208,3 +220,38 @@ def test_map_view_keeps_the_taichung_zoom():
 
     _, zoom = map_view(load_district_geojson("台中市"))
     assert abs(zoom - 8.8) < 0.3
+
+
+def test_locator_map_shows_the_matched_district(app):
+    # default search 逢甲夜市 resolves to 台中市西屯區 by alias: the dot is the district's point
+    spec = _locator_spec(app)
+    outline, marker = spec["data"]
+    assert list(outline["locations"]) == ["台中市西屯區"]
+    assert [f["properties"]["region_name"] for f in outline["geojson"]["features"]] == ["台中市西屯區"]
+    assert marker["type"] == "scattermap"
+    assert any("紅框是 台中市西屯區" in caption.value for caption in app.caption)
+
+
+def test_suggestion_button_searches():
+    at = AppTest.from_file("app.py", default_timeout=60).run()
+    buttons = [button for button in at.button if button.key and button.key.startswith("suggest-台中市-")]
+    assert len(buttons) == 5
+    target = next(button for button in buttons if "台中火車站" in button.label)
+    target.click().run()
+    assert not at.exception
+    assert at.text_input(key="query-台中市").value == "台中火車站"
+    assert any("定位到 台中市東區" in message.value for message in at.success)
+
+
+def test_geocoded_match_puts_the_dot_at_the_address(monkeypatch):
+    import src.resolver
+
+    found = {"region_name": "台中市北區", "display_name": "中友百貨, 北區, 臺中市", "latitude": 24.1527, "longitude": 120.6855}
+    monkeypatch.setattr(src.resolver, "geocode_region", lambda query: found)
+    at = AppTest.from_file("app.py", default_timeout=60).run()
+    at.text_input(key="query-台中市").set_value("中友百貨").run()
+    assert not at.exception
+    for spec in (_locator_spec(at), _map_spec(at)):
+        dot = next(t for t in spec["data"] if t["type"] == "scattermap" and t.get("hovertext"))
+        assert (dot["lat"], dot["lon"]) == ([24.1527], [120.6855])
+    assert any("紅點是「中友百貨」的位置" in caption.value for caption in at.caption)

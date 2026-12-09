@@ -251,7 +251,11 @@ def test_demo_flow(client):
 
 
 def test_resolve_with_geocoding(client, monkeypatch):
-    monkeypatch.setattr(src.resolver, "geocode_region", lambda query: ("台中市北屯區", "某地址, 北屯區, 臺中市"))
+    monkeypatch.setattr(
+        src.resolver,
+        "geocode_region",
+        lambda query: {"region_name": "台中市北屯區", "display_name": "某地址, 北屯區, 臺中市", "latitude": 24.18, "longitude": 120.72},
+    )
     payload = client.post("/resolve", json={"query": "某某百貨"}).json()
     assert payload["region_name"] == "台中市北屯區"
     assert payload["matched_by"].startswith("地址定位")

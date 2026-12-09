@@ -98,8 +98,8 @@ def district_at(latitude: float, longitude: float) -> str | None:
     return assign_points([longitude], [latitude], features, key="region_name")[0]
 
 
-def geocode_region(query: str) -> tuple[str, str] | None:
-    """(region_name, display_name) for an address via the geocoding provider.
+def geocode_region(query: str) -> dict[str, float | str] | None:
+    """region_name, display_name, latitude and longitude of an address via the geocoding provider.
 
     Returns None when the provider is local, finds nothing, fails (network, HTTP error) or the
     point lies outside every district, so callers can treat it as "not found".
@@ -110,5 +110,13 @@ def geocode_region(query: str) -> tuple[str, str] | None:
         result = geocode_address(query)
     except (GeocodingError, httpx.HTTPError, ValueError, KeyError):
         return None
-    region_name = district_at(float(result["latitude"]), float(result["longitude"]))
-    return (region_name, str(result["display_name"])) if region_name else None
+    latitude, longitude = float(result["latitude"]), float(result["longitude"])
+    region_name = district_at(latitude, longitude)
+    if not region_name:
+        return None
+    return {
+        "region_name": region_name,
+        "display_name": str(result["display_name"]),
+        "latitude": latitude,
+        "longitude": longitude,
+    }

@@ -143,18 +143,23 @@ def test_locate_address_prefers_local_match(monkeypatch):
     monkeypatch.setattr(src.resolver, "geocode_region", fail)
     match = locate_address("台中市西屯區福星路", TWO_DISTRICTS)
     assert match.region_name == "台中市西屯區"
+    assert match.latitude is None and match.longitude is None
 
 
 def test_locate_address_falls_back_to_geocoding(monkeypatch):
-    monkeypatch.setattr(src.resolver, "geocode_region", lambda query: ("台中市北區", "中友百貨, 北區, 臺中市"))
+    found = {"region_name": "台中市北區", "display_name": "中友百貨, 北區, 臺中市", "latitude": 24.15, "longitude": 120.68}
+    monkeypatch.setattr(src.resolver, "geocode_region", lambda query: found)
     match = locate_address(" 中友百貨 ", TWO_DISTRICTS)
     assert match.query == "中友百貨"
     assert match.region_name == "台中市北區"
     assert match.confidence == "中"
     assert match.matched_by == "地址定位：中友百貨, 北區, 臺中市"
+    assert (match.latitude, match.longitude) == (24.15, 120.68)
 
 
-@pytest.mark.parametrize("found", [None, ("台北市信義區", "台北101")])
+@pytest.mark.parametrize(
+    "found", [None, {"region_name": "台北市信義區", "display_name": "台北101", "latitude": 25.03, "longitude": 121.56}]
+)
 def test_locate_address_without_usable_geocoding_result(monkeypatch, found):
     monkeypatch.setattr(src.resolver, "geocode_region", lambda query: found)
     assert locate_address("中友百貨", TWO_DISTRICTS) is None

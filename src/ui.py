@@ -9,7 +9,7 @@ import math
 
 from src.config import DEFAULT_COUNTY, DEFAULT_WEIGHTS
 from src.data_loader import list_counties, load_all_regions, load_district_geojson
-from src.resolver import county_of, locate_address, suggested_queries
+from src.resolver import AddressMatch, county_of, locate_address, suggested_queries
 from src.scoring import build_breakdown, calculate_livability_score
 from src.summary import (
     answer_question,
@@ -691,7 +691,15 @@ def map_view(geojson: dict) -> tuple[dict[str, float], float]:
     return {"lat": (lat_min + lat_max) / 2, "lon": (lon_min + lon_max) / 2}, zoom
 
 
-def render_map(df: pd.DataFrame, focus_region: str | None = None) -> None:
+def match_point(match: AddressMatch, df: pd.DataFrame) -> tuple[float, float]:
+    """The geocoded point of the match, else the district's representative point."""
+    if match.latitude is not None and match.longitude is not None:
+        return match.latitude, match.longitude
+    row = df[df["region_name"] == match.region_name].iloc[0]
+    return float(row["latitude"]), float(row["longitude"])
+
+
+def render_map(df: pd.DataFrame, focus: AddressMatch | None = None) -> None:
     geojson = load_district_geojson(df["county"].iloc[0])
     center, zoom = map_view(geojson)
     fig = px.choropleth_map(
@@ -720,8 +728,9 @@ def render_map(df: pd.DataFrame, focus_region: str | None = None) -> None:
     )
     fig.update_traces(marker_line_color="white", marker_line_width=0.8)
 
-    if focus_region:
-        focus_df = df[df["region_name"] == focus_region]
+    if focus:
+        focus_df = df[df["region_name"] == focus.region_name]
+        latitude, longitude = match_point(focus, df)
         # outline only: a transparent fill with a thick red border on top of the coloured map
         fig.add_trace(
             go.Choroplethmap(
@@ -739,13 +748,12 @@ def render_map(df: pd.DataFrame, focus_region: str | None = None) -> None:
         )
         fig.add_trace(
             go.Scattermap(
-                lat=focus_df["latitude"],
-                lon=focus_df["longitude"],
-                mode="markers+text",
-                text=focus_df["region_name"],
-                textposition="top right",
+                lat=[latitude],
+                lon=[longitude],
+                mode="markers",
                 marker=go.scattermap.Marker(size=12, color="#d1495b"),
-                hoverinfo="skip",
+                hovertext=[f"查詢位置：{focus.query}"],
+                hoverinfo="text",
                 name="查詢位置",
             )
         )
@@ -754,12 +762,60 @@ def render_map(df: pd.DataFrame, focus_region: str | None = None) -> None:
     st.plotly_chart(fig, width="stretch")
 
 
-def render_address_search(ranked_df: pd.DataFrame, regions: pd.DataFrame) -> str | None:
+def render_locator_map(df: pd.DataFrame, match: AddressMatch) -> None:
+    """Small map beside the search box, zoomed to the matched district (F-03)."""
+    geojson = load_district_geojson(df["county"].iloc[0])
+    feature = next(f for f in geojson["features"] if f["properties"]["region_name"] == match.region_name)
+    center, zoom = map_view({"features": [feature]})
+    latitude, longitude = match_point(match, df)
+    fill = "rgba(209, 73, 91, 0.12)"
+    fig = go.Figure(
+        go.Choroplethmap(
+            geojson={"type": "FeatureCollection", "features": [feature]},
+            locations=[match.region_name],
+            featureidkey="properties.region_name",
+            z=[1],
+            colorscale=[[0, fill], [1, fill]],
+            showscale=False,
+            marker_line_color="#d1495b",
+            marker_line_width=3,
+            hoverinfo="skip",
+        )
+    )
+    fig.add_trace(
+        go.Scattermap(
+            lat=[latitude],
+            lon=[longitude],
+            mode="markers",
+            marker=go.scattermap.Marker(size=14, color="#d1495b"),
+            hovertext=[match.query],
+            hoverinfo="text",
+        )
+    )
+    fig.update_layout(
+        map={"style": "open-street-map", "center": center, "zoom": max(zoom - 0.8, 1)},
+        margin=dict(l=0, r=0, t=0, b=0),
+        height=300,
+        showlegend=False,
+    )
+    st.plotly_chart(fig, width="stretch", key="locator-map")
+    if match.latitude is not None:
+        st.caption(f"📍 紅點是「{match.query}」的位置，紅框是 {match.region_name}。")
+    else:
+        st.caption(f"📍 紅框是 {match.region_name}，紅點是該區的代表位置。")
+
+
+def _fill_query(key: str, value: str) -> None:
+    """Button callback: runs before the rerun, so the search box can still be changed."""
+    st.session_state[key] = value
+
+
+def render_address_search(ranked_df: pd.DataFrame, regions: pd.DataFrame) -> AddressMatch | None:
     with st.container(key="search-shell"):
         return _render_address_search_body(ranked_df, regions)
 
 
-def _render_address_search_body(ranked_df: pd.DataFrame, regions: pd.DataFrame) -> str | None:
+def _render_address_search_body(ranked_df: pd.DataFrame, regions: pd.DataFrame) -> AddressMatch | None:
     county = ranked_df["county"].iloc[0]
     suggestions = suggested_queries(county, ranked_df.sort_values("population", ascending=False)["region_name"].tolist())
     if county == DEFAULT_COUNTY:
@@ -778,9 +834,11 @@ def _render_address_search_body(ranked_df: pd.DataFrame, regions: pd.DataFrame) 
     query = st.text_input("搜尋地址或地標", key=key, placeholder=f"例如：{examples}")
     cols = st.columns([1.2, 0.8])
     with cols[1]:
-        st.caption("建議查詢")
-        for item in suggestions:
-            st.write(f"- 🔎 {item}")
+        st.caption("建議查詢（點選即可搜尋）")
+        for index, item in enumerate(suggestions):
+            st.button(
+                f"🔎 {item}", key=f"suggest-{county}-{index}", on_click=_fill_query, args=(key, item), width="stretch"
+            )
 
     match = locate_address(query, regions, county)
     if not match:
@@ -791,6 +849,8 @@ def _render_address_search_body(ranked_df: pd.DataFrame, regions: pd.DataFrame) 
         st.rerun()
 
     selected_row = ranked_df[ranked_df["region_name"] == match.region_name].iloc[0]
+    with cols[0]:
+        render_locator_map(ranked_df, match)
     st.success(
         f"已將「{match.query}」定位到 {match.region_name}，信心等級：{match.confidence}，判定方式：{match.matched_by}。"
     )
@@ -827,7 +887,7 @@ def _render_address_search_body(ranked_df: pd.DataFrame, regions: pd.DataFrame) 
         badges = "".join([f'<span class="badge">{badge}</span>' for badge in score_badges(selected_row)])
         st.markdown(badges, unsafe_allow_html=True)
 
-    return selected_row["region_name"]
+    return match
 
 
 def render_breakdown(selected_row: pd.Series, weights: dict[str, float]) -> None:
@@ -964,9 +1024,10 @@ def run_app() -> None:
     render_metrics(ranked_df)
     render_section_nav()
 
-    queried_region = render_address_search(ranked_df, regions)
+    match = render_address_search(ranked_df, regions)
+    queried_region = match.region_name if match else None
     render_section_banner("Overview", "區域地圖總覽", "從地圖、點位大小與分數排行一起判讀各區域的空間分布。")
-    render_map(ranked_df, queried_region)
+    render_map(ranked_df, match)
     render_rankings(ranked_df)
 
     render_section_banner("Insight", "AI 與單區分析", "這裡集中呈現單一區域的加權拆解、摘要判讀與 AI 建議。")

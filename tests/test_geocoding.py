@@ -96,7 +96,12 @@ def test_district_at(latitude, longitude, expected):
 def test_geocode_region_maps_point_to_district(nominatim):
     state, _ = nominatim
     state["payload"] = [{"lat": "24.1527", "lon": "120.6855", "display_name": "中友百貨, 北區, 臺中市"}]
-    assert geocode_region("中友百貨") == ("台中市北區", "中友百貨, 北區, 臺中市")
+    assert geocode_region("中友百貨") == {
+        "region_name": "台中市北區",
+        "display_name": "中友百貨, 北區, 臺中市",
+        "latitude": 24.1527,
+        "longitude": 120.6855,
+    }
 
 
 def test_geocode_region_is_off_for_local_provider(monkeypatch):
