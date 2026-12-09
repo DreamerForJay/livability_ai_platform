@@ -11,8 +11,11 @@ from src.config import DEFAULT_COUNTY, DEFAULT_WEIGHTS
 from src.data_loader import list_counties, load_all_regions, load_district_geojson
 from src.resolver import AddressMatch, county_of, locate_address, suggested_queries
 from src.scoring import build_breakdown, calculate_livability_score
+from src.llm import available_models
 from src.summary import (
-    answer_question,
+    RULE_BASED,
+    Answer,
+    answer,
     compare_regions,
     generate_region_summary,
     persona_recommendations,
@@ -922,15 +925,64 @@ def render_rankings(ranked_df: pd.DataFrame) -> None:
     st.dataframe(display_df, width="stretch", hide_index=True)
 
 
-def render_ai_panel(ranked_df: pd.DataFrame) -> None:
+AI_QUESTION_KEY = "ai-question"
+AI_MODEL_KEY = "ai-model"
+AI_RESULT_KEY = "ai-result"
+AI_ASK_NOW_KEY = "ai-ask-now"
+NO_AI_LABEL = "不使用 AI（規則式回答）"
+QUICK_QUESTIONS = ["哪裡最適合學生租屋？", "哪區風險最低？", "推薦適合家庭居住的區域", "哪區空氣最好？"]
+
+
+def _ask_quick_question(value: str) -> None:
+    """Quick-question button: fill the box and ask at once, like the search suggestions."""
+    st.session_state[AI_QUESTION_KEY] = value
+    st.session_state[AI_ASK_NOW_KEY] = True
+
+
+def _show_answer(result: Answer) -> None:
+    with st.container(key="card-ai-answer"):
+        st.markdown('<div class="panel-title">AI 分析回應</div>', unsafe_allow_html=True)
+        # st.markdown without unsafe_allow_html: model output is shown as Markdown, never as raw HTML.
+        st.markdown(result.text)
+        if result.model:
+            st.caption(f"由 {result.model} 依目前縣市與權重的資料回答；AI 回答可能有誤，請對照上方分數。")
+        else:
+            st.caption("規則式回答：依關鍵字挑出對應指標最高的區域。")
+
+
+def render_ai_panel(ranked_df: pd.DataFrame, weights: dict[str, float]) -> None:
     st.markdown('<div class="section-title">AI 決策問答</div>', unsafe_allow_html=True)
-    quick_questions = ["哪裡最適合學生租屋？", "哪區風險最低？", "推薦適合家庭居住的區域"]
-    selected_quick = st.selectbox("快速情境", quick_questions)
-    question = st.text_input("或自行輸入問題", value=selected_quick)
-    st.markdown(
-        f'<div class="card"><div class="panel-title">AI 分析回應</div><div class="panel-copy">{answer_question(question, ranked_df)}</div></div>',
-        unsafe_allow_html=True,
-    )
+    labels = [option.label for option in available_models()] + [NO_AI_LABEL]
+    choice = st.selectbox("回答模型", labels, key=AI_MODEL_KEY)
+    st.caption("快速情境（點選即可提問）")
+    quick_cols = st.columns(2)
+    for index, item in enumerate(QUICK_QUESTIONS):
+        with quick_cols[index % 2]:
+            st.button(item, key=f"ai-quick-{index}", on_click=_ask_quick_question, args=(item,), width="stretch")
+    st.session_state.setdefault(AI_QUESTION_KEY, QUICK_QUESTIONS[0])
+    question = st.text_input("或自行輸入問題", key=AI_QUESTION_KEY)
+    ask_now = st.session_state.pop(AI_ASK_NOW_KEY, False)
+
+    if choice == NO_AI_LABEL:
+        _show_answer(answer(question, ranked_df, RULE_BASED))
+        return
+
+    # An LLM call takes seconds, and Streamlit reruns on every widget change, so only call on request.
+    request = (question.strip(), choice, ranked_df["county"].iloc[0], tuple(sorted(weights.items())))
+    asked = st.button("詢問 AI", key="ai-ask", type="primary")
+    if asked or ask_now:
+        with st.spinner(f"{choice} 回答中…"):
+            st.session_state[AI_RESULT_KEY] = (request, answer(question, ranked_df, choice, weights))
+    stored = st.session_state.get(AI_RESULT_KEY)
+    if not stored:
+        st.info("選擇快速情境，或輸入問題後按「詢問 AI」。")
+        return
+    if stored[0] != request:
+        st.info("問題、模型、縣市或權重已變更，按「詢問 AI」取得新的回答。")
+        return
+    if stored[1].fallback:
+        st.warning("AI 暫時無法回應，以下改用規則式回答。")
+    _show_answer(stored[1])
 
 
 def render_region_analysis(ranked_df: pd.DataFrame, weights: dict[str, float], default_region: str | None) -> None:
@@ -1035,7 +1087,7 @@ def run_app() -> None:
     with left:
         render_region_analysis(ranked_df, weights, queried_region)
     with right:
-        render_ai_panel(ranked_df)
+        render_ai_panel(ranked_df, weights)
 
     render_section_banner("Compare", "區域比較與匯出", "直接往下延伸到多區比較與資料下載，整個分析流程不需要切換頁籤。")
     render_compare(ranked_df)

@@ -4,13 +4,20 @@ import re
 import pytest
 from streamlit.testing.v1 import AppTest
 
+import src.llm
+from tests.conftest import LLM_ENV
+
 # A markdown element that only opens or closes a <div> renders as an empty box (B-06).
 UNBALANCED_DIV = re.compile(r"^\s*(<div[^>]*>|</div>)\s*$")
 
 
 @pytest.fixture(scope="module")
 def app():
-    at = AppTest.from_file("app.py", default_timeout=60).run()
+    # module scope runs before the autouse no_llm fixture, so clear the LLM settings here too (F-02)
+    with pytest.MonkeyPatch.context() as mp:
+        for name in LLM_ENV:
+            mp.delenv(name, raising=False)
+        at = AppTest.from_file("app.py", default_timeout=60).run()
     assert not at.exception
     return at
 
@@ -29,7 +36,7 @@ def _keyed_blocks(node, found):
     return found
 
 
-@pytest.mark.parametrize("key", ["search-shell", "card-location", "card-decision", "card-region-analysis"])
+@pytest.mark.parametrize("key", ["search-shell", "card-location", "card-decision", "card-region-analysis", "card-ai-answer"])
 def test_cards_are_containers_with_content(app, key):
     blocks = _keyed_blocks(app._tree, {})
     matches = [node for block_id, node in blocks.items() if block_id.endswith(f"-{key}")]
@@ -255,3 +262,59 @@ def test_geocoded_match_puts_the_dot_at_the_address(monkeypatch):
         dot = next(t for t in spec["data"] if t["type"] == "scattermap" and t.get("hovertext"))
         assert (dot["lat"], dot["lon"]) == ([24.1527], [120.6855])
     assert any("紅點是「中友百貨」的位置" in caption.value for caption in at.caption)
+
+
+# --- F-02: AI panel -------------------------------------------------------------------------
+
+
+def _ai_card_text(at):
+    blocks = _keyed_blocks(at._tree, {})
+    card = next((node for block_id, node in blocks.items() if block_id.endswith("-card-ai-answer")), None)
+    return None if card is None else " ".join(str(getattr(el, "value", "")) for el in card.children.values())
+
+
+def test_ai_panel_without_llm_answers_with_rules(app):
+    assert app.selectbox(key="ai-model").options == ["不使用 AI（規則式回答）"]
+    text = _ai_card_text(app)
+    assert "以學生租屋與通勤來看，最適合的是" in text
+    assert "規則式回答" in text
+
+
+def test_ai_panel_asks_the_selected_model(llm_env, monkeypatch):
+    calls = []
+    monkeypatch.setattr(src.llm, "chat", lambda model, messages: calls.append((model, messages)) or "**西屯區**空氣最好")
+    at = AppTest.from_file("app.py", default_timeout=60).run()
+    assert at.selectbox(key="ai-model").options == ["Luna", "haiku", "不使用 AI（規則式回答）"]
+    assert calls == []  # nothing is sent until the user asks
+    assert _ai_card_text(at) is None
+    assert any("詢問 AI" in message.value for message in at.info)
+
+    next(b for b in at.button if b.label == "哪區空氣最好？").click().run()
+    assert not at.exception
+    assert at.text_input(key="ai-question").value == "哪區空氣最好？"
+    assert [model for model, _ in calls] == ["gpt-luna"]
+    assert "哪區空氣最好？" in calls[0][1][1]["content"]
+    text = _ai_card_text(at)
+    assert "**西屯區**空氣最好" in text and "由 Luna" in text
+
+    # a rerun with the same question, model and weights keeps the answer without another call
+    at.run()
+    assert len(calls) == 1 and _ai_card_text(at)
+
+    # a new question hides the old answer until the user asks again
+    at.text_input(key="ai-question").set_value("哪裡交通最方便？").run()
+    assert _ai_card_text(at) is None
+    at.button(key="ai-ask").click().run()
+    assert len(calls) == 2 and "由 Luna" in _ai_card_text(at)
+
+
+def test_ai_panel_falls_back_when_the_llm_fails(llm_env, monkeypatch):
+    def fail(model, messages):
+        raise src.llm.LLMError("down")
+
+    monkeypatch.setattr(src.llm, "chat", fail)
+    at = AppTest.from_file("app.py", default_timeout=60).run()
+    at.button(key="ai-ask").click().run()
+    assert not at.exception
+    assert any("AI 暫時無法回應" in message.value for message in at.warning)
+    assert "規則式回答" in _ai_card_text(at)

@@ -61,6 +61,8 @@
 
 系統可根據現有資料回傳摘要與建議，讓資料不只可看，也可被理解。
 
+設定 LLM（見第十一節第 4 點）後，問題連同目前縣市各區的分數一起送給模型，模型只能依這些資料回答並引用數字；網站上可選擇模型，或選「不使用 AI（規則式回答）」。未設定或呼叫失敗時，改用依關鍵字挑出對應指標的規則式回答。
+
 ## 四、系統架構
 
 本專案採模組化設計，便於後續擴充：
@@ -69,7 +71,8 @@
 - `src/data_pipeline/`：開放資料下載（`fetch`）與計分（`build`）
 - `src/data_loader.py`：資料載入與欄位轉換
 - `src/scoring.py`：宜居度評分公式與加權邏輯
-- `src/summary.py`：AI 摘要與問答邏輯
+- `src/summary.py`：區域摘要與問答邏輯（`answer()` 決定用 LLM 或規則式回答）
+- `src/llm.py`：呼叫 OpenAI 相容 API（LiteLLM）的 LLM 問答
 - `src/ui.py`：Streamlit 視覺化與互動介面
 - `tests/`：核心邏輯測試
 
@@ -153,7 +156,8 @@ pip install -r requirements.txt
 - `GET /regions/{identifier}`：取得單一區域詳細資訊
 - `POST /score`：依自訂權重重新計算排行（同樣可加 `?county=`）
 - `POST /resolve`：解析地址 / 地標到對應區域（可帶 `county` 指定優先搜尋的縣市）
-- `POST /ask`：AI 問答（可帶 `county`）
+- `GET /models`：可用的 LLM 模型（第一個為預設；未設定 LLM 時為空陣列）
+- `POST /ask`：AI 問答（可帶 `county`；`model` 指定模型，`"none"` 為規則式回答，不在 `/models` 的名稱回 422）
 - `GET /demo-flow`：評審展示建議流程
 
 ## 十一、真實 geocoding 與開放資料接入指引
@@ -203,6 +207,21 @@ pip install -r requirements.txt
 
 這樣就能形成真正的前後端分離架構。
 
+### 4. AI 問答（LLM）
+
+`src/llm.py` 透過 OpenAI 相容的 `/chat/completions` 呼叫模型，設定放在根目錄 `.env`（以 `scripts/start.ps1` 啟動時載入）：
+
+| 變數 | 說明 |
+|---|---|
+| `LLM_BASE_URL` | API 位址，已含 `/v1` |
+| `LLM_API_KEY` | API 金鑰 |
+| `LLM_MODELS` | 逗號分隔的模型清單，第一個為預設；可寫成 `顯示名稱:模型名稱` |
+| `CF_ACCESS_CLIENT_ID`、`CF_ACCESS_CLIENT_SECRET` | 選填。API 前面有 Cloudflare Access 時的 Service Token |
+
+部署到 Streamlit Cloud 時，把上述變數寫在 Secrets 的最上層（不要放在 `[section]` 底下），Streamlit 會轉成環境變數。
+
+`python scripts/eval_llm_answers.py` 會用 12 題問題集實際呼叫每個模型，檢查回答提到的區域與數字是否和資料一致（會產生 API 費用）。
+
 ## 十二、安全配置說明
 
 目前專案已採以下原則避免敏感資訊外露：
@@ -240,7 +259,9 @@ pip install -r requirements.txt
 │  ├─ 06_資料來源與計算方式.md
 │  └─ images/
 ├─ scripts/
-│  └─ capture_screenshots.py
+│  ├─ capture_screenshots.py
+│  ├─ eval_llm_answers.py
+│  └─ start.ps1
 ├─ .github/
 │  └─ workflows/
 │     └─ ci.yml
@@ -259,6 +280,7 @@ pip install -r requirements.txt
 │  ├─ data_loader.py
 │  ├─ scoring.py
 │  ├─ summary.py
+│  ├─ llm.py
 │  ├─ resolver.py
 │  ├─ ui.py
 │  ├─ data_pipeline/
@@ -275,6 +297,7 @@ pip install -r requirements.txt
    ├─ test_data.py
    ├─ test_data_pipeline.py
    ├─ test_geocoding.py
+   ├─ test_llm.py
    ├─ test_resolver.py
    ├─ test_scoring.py
    ├─ test_summary.py
@@ -315,7 +338,7 @@ python -m pytest tests -q
 - 串接真實開放資料來源
 - 擴大分析範圍至更多縣市
 - 加入更完整的 GIS 圖層
-- 導入正式 LLM API 與檢索機制
+- AI 問答加入檢索機制與跨縣市比較
 - 讓 Streamlit 或新前端直接串接 FastAPI
 - 強化前端互動設計與展示品質
 - 製作完整 Demo 影片與競賽簡報

@@ -15,6 +15,11 @@ class AskPayload(BaseModel):
     question: str
     weights: WeightsPayload | None = None
     county: str | None = Field(default=None, description="縣市名稱，例如「台北市」；未填時為台中市。")
+    model: str | None = Field(
+        default=None,
+        description="回答用的模型，須為 /models 列出的名稱；未填時用預設模型（未設定 LLM 時為規則式回答），"
+        "填 \"none\" 則不使用 AI。",
+    )
 
 
 class ResolvePayload(BaseModel):
@@ -64,6 +69,14 @@ class AskResponse(BaseModel):
     question: str
     answer: str
     recommended_region: str | None = None
+    model: str | None = Field(default=None, description="回答的模型名稱；規則式回答時為 null。")
+    fallback: bool = Field(default=False, description="指定的模型呼叫失敗，改用規則式回答。")
+
+
+class ModelResponse(BaseModel):
+    name: str
+    model: str
+    default: bool
 
 
 class DemoStep(BaseModel):
