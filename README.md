@@ -137,6 +137,27 @@ python -m uvicorn src.api.app:app --reload
 - API 文件：`http://127.0.0.1:8000/docs`
 - API 首頁檢查：`http://127.0.0.1:8000/health`
 
+### 3. 使用 Docker
+
+同一個映像同時提供前端與後端，`docker-compose.yml` 會啟動兩個容器：
+
+```bash
+docker compose up --build -d
+```
+
+- Streamlit：`http://localhost:8501`
+- FastAPI：`http://127.0.0.1:8000/health`、`http://127.0.0.1:8000/docs`
+
+設定（`LLM_*`、`CF_ACCESS_*`、`GEOCODING_*`）在執行時從根目錄 `.env` 讀取；`.env` 不會打包進映像（見 `.dockerignore`），沒有 `.env` 時使用 `src/config.py` 的預設值。映像只包含執行需要的 `data/processed/` 與 `data/raw/districts.geojson.gz`。也可以只跑單一服務：
+
+```bash
+docker build -t livability-ai-platform .
+docker run -p 8501:8501 --env-file .env livability-ai-platform        # Streamlit
+docker run -p 8000:8000 --env-file .env livability-ai-platform api    # FastAPI
+```
+
+本機已用 `scripts/start.ps1` 啟動服務時，8000／8501 會被占用，請先停止，或改用 `-p 18501:8501` 等其他埠。
+
 ## 九、如何安裝專案
 
 需要 Python 3.12（與 GitHub Actions、`.devcontainer/` 一致）。在專案目錄中執行：
