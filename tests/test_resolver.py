@@ -167,3 +167,55 @@ def test_locate_address_without_usable_geocoding_result(monkeypatch, found):
 
 def test_locate_address_is_resolve_address_with_local_provider():
     assert locate_address("中友百貨", TWO_DISTRICTS) is None
+
+
+# A county name contains the short name of its same-name city (彰化縣 -> 彰化市), so a query that
+# names the county used to resolve to that city whatever followed: 彰化縣新興國小 (in 鹿港鎮) -> 彰化市.
+SAME_NAME_CITIES = pd.DataFrame(
+    {
+        "region_name": [
+            "彰化縣彰化市", "彰化縣鹿港鎮", "彰化縣和美鎮", "苗栗縣苗栗市", "苗栗縣頭份市",
+            "南投縣南投市", "南投縣魚池鄉", "台東縣臺東市", "台東縣池上鄉", "高雄市新興區",
+        ]
+    }
+)
+
+
+@pytest.mark.parametrize(
+    "query",
+    ["彰化縣新興國小", "彰化縣", "南投縣日月潭", "台東縣伯朗大道", "苗栗縣政府"],
+)
+def test_county_name_alone_does_not_pick_its_same_name_city(query):
+    assert resolve_address(query, SAME_NAME_CITIES, "台中市") is None
+
+
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        ("彰化縣鹿港鎮新興國小", "彰化縣鹿港鎮"),
+        ("彰化縣鹿港老街", "彰化縣鹿港鎮"),  # short name after the county
+        ("苗栗縣頭份國中", "苗栗縣頭份市"),  # used to be 苗栗市: 苗栗 came before 頭份
+        ("台東縣池上便當", "台東縣池上鄉"),
+        ("彰化縣彰化市中山路", "彰化縣彰化市"),  # the city itself still resolves
+        ("彰化市", "彰化縣彰化市"),
+        ("南投縣南投市", "南投縣南投市"),
+        ("台東縣臺東市", "台東縣臺東市"),
+    ],
+)
+def test_county_in_query_then_district(query, expected):
+    match = resolve_address(query, SAME_NAME_CITIES, "台中市")
+    assert match is not None
+    assert match.region_name == expected
+
+
+def test_county_school_falls_through_to_geocoding(monkeypatch):
+    found = {
+        "region_name": "彰化縣鹿港鎮",
+        "display_name": "新興國小, 85, 某旦巷, 施厝寮, 詔安里, 鹿港鎮, 彰化縣, 505023, 臺灣",
+        "latitude": 24.0721,
+        "longitude": 120.4570,
+    }
+    monkeypatch.setattr(src.resolver, "geocode_region", lambda query: found)
+    match = locate_address("彰化縣新興國小", SAME_NAME_CITIES, "彰化縣")
+    assert match.region_name == "彰化縣鹿港鎮"
+    assert match.matched_by.startswith("地址定位：新興國小")

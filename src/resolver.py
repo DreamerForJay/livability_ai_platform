@@ -123,6 +123,11 @@ def resolve_address(query: str, df: pd.DataFrame, county: str | None = None) -> 
     mentioned = _first_match(text, {normalize_query(name): name for name in counties})
     scope = mentioned or county
     scoped = [name for name in region_names if county_of(name) == scope] if scope else region_names
+    if mentioned:
+        # Match districts only in the rest of the query: a county name contains the short name of its
+        # same-name city (彰化縣 -> 彰化市, 苗栗縣 -> 苗栗市), so 彰化縣新興國小 resolved to 彰化市 and
+        # was never geocoded (it is in 鹿港鎮). 彰化縣彰化市 still matches through 彰化市.
+        text = text.replace(normalize_query(mentioned), "", 1)
 
     region_name = _first_match(text, _full_names(scoped))
     if region_name:
