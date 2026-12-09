@@ -287,7 +287,7 @@ def test_ai_panel_asks_the_selected_model(llm_env, monkeypatch):
     assert at.selectbox(key="ai-model").options == ["Luna", "haiku", "不使用 AI（規則式回答）"]
     assert calls == []  # nothing is sent until the user asks
     assert _ai_card_text(at) is None
-    assert any("詢問 AI" in message.value for message in at.info)
+    assert any("按「送出」" in message.value for message in at.info)
 
     next(b for b in at.button if b.label == "哪區空氣最好？").click().run()
     assert not at.exception
@@ -318,3 +318,26 @@ def test_ai_panel_falls_back_when_the_llm_fails(llm_env, monkeypatch):
     assert not at.exception
     assert any("AI 暫時無法回應" in message.value for message in at.warning)
     assert "規則式回答" in _ai_card_text(at)
+
+
+@pytest.mark.parametrize(("input_key", "button_key"), [("query-台中市", "search-submit-台中市"), ("ai-question", "ai-ask")])
+def test_text_inputs_have_a_submit_button(app, input_key, button_key):
+    # phone users need a button: the box only commits on Enter or blur
+    assert app.text_input(key=input_key)
+    assert app.button(key=button_key).label == "送出"
+
+
+def test_search_submit_button_uses_the_typed_text():
+    at = AppTest.from_file("app.py", default_timeout=60).run()
+    at.text_input(key="query-台中市").input("台中火車站")
+    at.button(key="search-submit-台中市").click().run()
+    assert not at.exception
+    assert any("定位到 台中市東區" in message.value for message in at.success)
+
+
+def test_ai_submit_button_in_rule_based_mode_answers_the_typed_question(app):
+    at = AppTest.from_file("app.py", default_timeout=60).run()
+    at.text_input(key="ai-question").input("哪區空氣最好？")
+    at.button(key="ai-ask").click().run()
+    assert not at.exception
+    assert "空氣品質最好的是" in _ai_card_text(at)

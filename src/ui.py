@@ -834,7 +834,14 @@ def _render_address_search_body(ranked_df: pd.DataFrame, regions: pd.DataFrame) 
     )
     key = query_key(county)
     st.session_state.setdefault(key, default_query(county, regions))
-    query = st.text_input("搜尋地址或地標", key=key, placeholder=f"例如：{examples}")
+    # A submit button next to the box: on phones, Enter is awkward and the box only commits on blur.
+    # Columns stack on narrow screens, so the button then sits full width under the box.
+    input_col, submit_col = st.columns([5, 1], vertical_alignment="bottom")
+    with input_col:
+        query = st.text_input("搜尋地址或地標", key=key, placeholder=f"例如：{examples}")
+    with submit_col:
+        # Clicking only reruns; the click blurs the box first, so the typed text is used.
+        st.button("送出", key=f"search-submit-{county}", type="primary", width="stretch")
     cols = st.columns([1.2, 0.8])
     with cols[1]:
         st.caption("建議查詢（點選即可搜尋）")
@@ -960,7 +967,11 @@ def render_ai_panel(ranked_df: pd.DataFrame, weights: dict[str, float]) -> None:
         with quick_cols[index % 2]:
             st.button(item, key=f"ai-quick-{index}", on_click=_ask_quick_question, args=(item,), width="stretch")
     st.session_state.setdefault(AI_QUESTION_KEY, QUICK_QUESTIONS[0])
-    question = st.text_input("或自行輸入問題", key=AI_QUESTION_KEY)
+    input_col, submit_col = st.columns([5, 1], vertical_alignment="bottom")
+    with input_col:
+        question = st.text_input("或自行輸入問題", key=AI_QUESTION_KEY)
+    with submit_col:
+        asked = st.button("送出", key="ai-ask", type="primary", width="stretch")
     ask_now = st.session_state.pop(AI_ASK_NOW_KEY, False)
 
     if choice == NO_AI_LABEL:
@@ -969,16 +980,15 @@ def render_ai_panel(ranked_df: pd.DataFrame, weights: dict[str, float]) -> None:
 
     # An LLM call takes seconds, and Streamlit reruns on every widget change, so only call on request.
     request = (question.strip(), choice, ranked_df["county"].iloc[0], tuple(sorted(weights.items())))
-    asked = st.button("詢問 AI", key="ai-ask", type="primary")
     if asked or ask_now:
         with st.spinner(f"{choice} 回答中…"):
             st.session_state[AI_RESULT_KEY] = (request, answer(question, ranked_df, choice, weights))
     stored = st.session_state.get(AI_RESULT_KEY)
     if not stored:
-        st.info("選擇快速情境，或輸入問題後按「詢問 AI」。")
+        st.info("選擇快速情境，或輸入問題後按「送出」。")
         return
     if stored[0] != request:
-        st.info("問題、模型、縣市或權重已變更，按「詢問 AI」取得新的回答。")
+        st.info("問題、模型、縣市或權重已變更，按「送出」取得新的回答。")
         return
     if stored[1].fallback:
         st.warning("AI 暫時無法回應，以下改用規則式回答。")
