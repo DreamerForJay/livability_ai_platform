@@ -26,6 +26,10 @@
 ## 常用指令
 
 ```bash
+# 先載入根目錄 .env，再啟動後端（新視窗）與前端；也可在 VS Code「執行工作」選 Start API + Streamlit
+# 只啟動其中一個：-Only api 或 -Only app
+powershell -ExecutionPolicy Bypass -File scripts/start.ps1
+
 # 前端（Streamlit）
 python -m streamlit run app.py
 

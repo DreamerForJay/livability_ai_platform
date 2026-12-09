@@ -5,6 +5,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 import src.data_loader
+import src.llm
+import src.resolver
 from src.api.app import app
 from src.config import DEFAULT_WEIGHTS
 
@@ -247,3 +249,79 @@ def test_demo_flow(client):
     assert response.status_code == 200
     steps = response.json()["steps"]
     assert steps and all(step["title"] and step["instruction"] for step in steps)
+
+
+def test_resolve_with_geocoding(client, monkeypatch):
+    monkeypatch.setattr(
+        src.resolver,
+        "geocode_region",
+        lambda query: {"region_name": "台中市北屯區", "display_name": "某地址, 北屯區, 臺中市", "latitude": 24.18, "longitude": 120.72},
+    )
+    payload = client.post("/resolve", json={"query": "某某百貨"}).json()
+    assert payload["region_name"] == "台中市北屯區"
+    assert payload["matched_by"].startswith("地址定位")
+
+
+# --- F-02: /models and the model field of /ask --------------------------------------------
+
+
+def test_models_empty_without_llm(client):
+    response = client.get("/models")
+    assert response.status_code == 200
+    assert response.json() == []
+
+
+def test_models_lists_configured_models(client, llm_env):
+    assert client.get("/models").json() == [
+        {"name": "Luna", "model": "gpt-luna", "default": True},
+        {"name": "haiku", "model": "haiku", "default": False},
+    ]
+
+
+def test_ask_without_llm_is_rule_based(client):
+    response = client.post("/ask", json={"question": "哪區空氣最好？"})
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["model"] is None
+    assert payload["fallback"] is False
+    assert "空氣品質最好的是 台中市大里區（95）" in payload["answer"]
+
+
+def test_ask_with_llm_sends_county_data(client, llm_env, monkeypatch):
+    sent = []
+    monkeypatch.setattr(src.llm, "chat", lambda model, messages: sent.append((model, messages)) or "AI：北屯區")
+    response = client.post("/ask", json={"question": "哪區最好？", "county": "台中市", "model": "haiku"})
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["answer"] == "AI：北屯區"
+    assert payload["model"] == "haiku"
+    model, messages = sent[0]
+    assert model == "haiku"
+    data = messages[1]["content"]
+    assert "1,台中市北屯區,88.5" in data
+    assert "台北市" not in data
+
+
+def test_ask_rule_based_model_option(client, llm_env, monkeypatch):
+    monkeypatch.setattr(src.llm, "chat", lambda *args: pytest.fail("LLM must not be called"))
+    response = client.post("/ask", json={"question": "最推薦哪一區？", "model": "none"})
+    assert response.status_code == 200
+    assert response.json()["model"] is None
+
+
+def test_ask_unknown_model_is_422(client, llm_env):
+    response = client.post("/ask", json={"question": "最推薦哪一區？", "model": "gpt-unknown"})
+    assert response.status_code == 422
+    assert "Luna" in response.json()["detail"]
+
+
+def test_ask_llm_failure_falls_back(client, llm_env, monkeypatch):
+    def fail(model, messages):
+        raise src.llm.LLMError("down")
+
+    monkeypatch.setattr(src.llm, "chat", fail)
+    response = client.post("/ask", json={"question": "最推薦哪一區？"})
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["fallback"] is True
+    assert "台中市北屯區" in payload["answer"]

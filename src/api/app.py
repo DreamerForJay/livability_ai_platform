@@ -11,15 +11,18 @@ from src.services import (
     counties,
     get_region,
     list_regions,
+    load_ranked_regions,
     metadata,
     resolve_query,
 )
-from src.summary import answer_question
+from src import llm
+from src.summary import RULE_BASED, UnknownModelError, answer
 from src.api.schemas import (
     AskPayload,
     AskResponse,
     CountyResponse,
     DemoFlowResponse,
+    ModelResponse,
     RankingResponse,
     RegionResponse,
     ResolvePayload,
@@ -103,16 +106,31 @@ def resolve(payload: ResolvePayload) -> ResolveResponse:
     return ResolveResponse(**matched)
 
 
+@app.get("/models", response_model=list[ModelResponse])
+def models() -> list[ModelResponse]:
+    """LLM models usable in /ask; empty when no LLM is configured (then /ask answers with rules)."""
+    options = llm.available_models()
+    return [ModelResponse(name=o.label, model=o.model, default=index == 0) for index, o in enumerate(options)]
+
+
 @app.post("/ask", response_model=AskResponse)
 def ask(payload: AskPayload) -> AskResponse:
     weights = weights_to_dict(payload.weights)
-    ranked_items = list_regions(weights, valid_county(payload.county))
-    import pandas as pd
-
-    ranked_df = pd.DataFrame(ranked_items)
-    answer = answer_question(payload.question, ranked_df)
+    county = valid_county(payload.county)
+    ranked_df = load_ranked_regions(weights, county)
+    try:
+        result = answer(payload.question, ranked_df, payload.model, weights)
+    except UnknownModelError:
+        names = [o.label for o in llm.available_models()] + [RULE_BASED]
+        raise HTTPException(status_code=422, detail=f"不支援的模型「{payload.model}」，可用：{'、'.join(names)}。") from None
     recommended_region = ranked_df.iloc[0]["region_name"] if not ranked_df.empty else None
-    return AskResponse(question=payload.question, answer=answer, recommended_region=recommended_region)
+    return AskResponse(
+        question=payload.question,
+        answer=result.text,
+        recommended_region=recommended_region,
+        model=result.model,
+        fallback=result.fallback,
+    )
 
 
 @app.get("/demo-flow", response_model=DemoFlowResponse)

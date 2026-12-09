@@ -3,8 +3,13 @@ import re
 import pandas as pd
 import pytest
 
+from src import llm
 from src.scoring import calculate_livability_score
 from src.summary import (
+    RULE_BASED,
+    Answer,
+    UnknownModelError,
+    answer,
     answer_question,
     classify_level,
     compare_regions,
@@ -121,3 +126,73 @@ def test_region_summary_mentions_rank_and_level(three):
     text = generate_region_summary(three.loc["C區"])
     # with 3 regions the last one sits at percentile 1/3, which is above the bottom-20% cut
     assert "排名第 3" in text and "「可考慮」" in text and "風險暴露偏高" in text
+
+
+# --- F-02: rule-based answers name the indicator asked about ---------------------------------
+
+# A: best livability; B: best air; C: best facility + transport; D: best public service, low risk
+KEYWORD_REGIONS = pd.DataFrame(
+    [
+        ("A區", 70, 80, 80, 80, 10),
+        ("B區", 99, 40, 40, 40, 50),
+        ("C區", 30, 99, 99, 40, 60),
+        ("D區", 50, 40, 40, 99, 5),
+    ],
+    columns=["region_name", "air_quality_score", "facility_score", "transport_score", "public_service_score", "risk_score"],
+)
+
+
+@pytest.fixture
+def keyword_ranked():
+    return calculate_livability_score(KEYWORD_REGIONS.assign(region_id=KEYWORD_REGIONS["region_name"]))
+
+
+@pytest.mark.parametrize(
+    ("question", "expected"),
+    [
+        ("哪區空氣最好？", "空氣品質最好的是 B區（99）"),
+        ("哪裡交通最方便？", "交通便利最好的是 C區（99）"),
+        ("哪裡醫療資源多？", "公共服務最好的是 D區（99）"),
+        ("哪裡最適合學生租屋？", "最適合的是 C區（生活機能 99、交通便利 99）"),
+        ("推薦適合家庭居住的區域", "最適合的是 D區（公共服務 99、風險 5）"),
+        ("哪區最安全？", "D區 目前最有優勢，風險分數為 5"),
+        ("最推薦哪一區？", "最推薦的區域是 A區"),
+    ],
+)
+def test_answer_question_uses_the_asked_indicator(keyword_ranked, question, expected):
+    assert expected in answer_question(question, keyword_ranked)
+
+
+# --- F-02: answer() picks the LLM or the rules ---------------------------------------------
+
+
+def test_answer_without_llm_uses_rules(ranked):
+    result = answer("哪區最安全？", ranked)
+    assert result == Answer(answer_question("哪區最安全？", ranked), None)
+
+
+def test_answer_uses_default_model(llm_env, monkeypatch, ranked):
+    calls = []
+    monkeypatch.setattr(llm, "chat", lambda model, messages: calls.append(model) or "AI 回答")
+    assert answer("哪區最好？", ranked) == Answer("AI 回答", "Luna")
+    assert answer("哪區最好？", ranked, "haiku") == Answer("AI 回答", "haiku")
+    assert calls == ["gpt-luna", "haiku"]
+
+
+def test_answer_rule_based_option_skips_llm(llm_env, monkeypatch, ranked):
+    monkeypatch.setattr(llm, "chat", lambda *args: pytest.fail("LLM must not be called"))
+    assert answer("哪區最好？", ranked, RULE_BASED).model is None
+
+
+def test_answer_unknown_model(llm_env, ranked):
+    with pytest.raises(UnknownModelError):
+        answer("哪區最好？", ranked, "gpt-unknown")
+
+
+def test_answer_falls_back_when_llm_fails(llm_env, monkeypatch, ranked):
+    def fail(model, messages):
+        raise llm.LLMError("down")
+
+    monkeypatch.setattr(llm, "chat", fail)
+    result = answer("哪區最安全？", ranked)
+    assert result == Answer(answer_question("哪區最安全？", ranked), None, fallback=True)

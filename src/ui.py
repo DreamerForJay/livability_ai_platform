@@ -9,10 +9,13 @@ import math
 
 from src.config import DEFAULT_COUNTY, DEFAULT_WEIGHTS
 from src.data_loader import list_counties, load_all_regions, load_district_geojson
-from src.resolver import county_of, resolve_address, suggested_queries
+from src.resolver import AddressMatch, county_of, locate_address, suggested_queries
 from src.scoring import build_breakdown, calculate_livability_score
+from src.llm import available_models
 from src.summary import (
-    answer_question,
+    RULE_BASED,
+    Answer,
+    answer,
     compare_regions,
     generate_region_summary,
     persona_recommendations,
@@ -691,7 +694,15 @@ def map_view(geojson: dict) -> tuple[dict[str, float], float]:
     return {"lat": (lat_min + lat_max) / 2, "lon": (lon_min + lon_max) / 2}, zoom
 
 
-def render_map(df: pd.DataFrame, focus_region: str | None = None) -> None:
+def match_point(match: AddressMatch, df: pd.DataFrame) -> tuple[float, float]:
+    """The geocoded point of the match, else the district's representative point."""
+    if match.latitude is not None and match.longitude is not None:
+        return match.latitude, match.longitude
+    row = df[df["region_name"] == match.region_name].iloc[0]
+    return float(row["latitude"]), float(row["longitude"])
+
+
+def render_map(df: pd.DataFrame, focus: AddressMatch | None = None) -> None:
     geojson = load_district_geojson(df["county"].iloc[0])
     center, zoom = map_view(geojson)
     fig = px.choropleth_map(
@@ -720,8 +731,9 @@ def render_map(df: pd.DataFrame, focus_region: str | None = None) -> None:
     )
     fig.update_traces(marker_line_color="white", marker_line_width=0.8)
 
-    if focus_region:
-        focus_df = df[df["region_name"] == focus_region]
+    if focus:
+        focus_df = df[df["region_name"] == focus.region_name]
+        latitude, longitude = match_point(focus, df)
         # outline only: a transparent fill with a thick red border on top of the coloured map
         fig.add_trace(
             go.Choroplethmap(
@@ -739,13 +751,12 @@ def render_map(df: pd.DataFrame, focus_region: str | None = None) -> None:
         )
         fig.add_trace(
             go.Scattermap(
-                lat=focus_df["latitude"],
-                lon=focus_df["longitude"],
-                mode="markers+text",
-                text=focus_df["region_name"],
-                textposition="top right",
+                lat=[latitude],
+                lon=[longitude],
+                mode="markers",
                 marker=go.scattermap.Marker(size=12, color="#d1495b"),
-                hoverinfo="skip",
+                hovertext=[f"查詢位置：{focus.query}"],
+                hoverinfo="text",
                 name="查詢位置",
             )
         )
@@ -754,12 +765,60 @@ def render_map(df: pd.DataFrame, focus_region: str | None = None) -> None:
     st.plotly_chart(fig, width="stretch")
 
 
-def render_address_search(ranked_df: pd.DataFrame, regions: pd.DataFrame) -> str | None:
+def render_locator_map(df: pd.DataFrame, match: AddressMatch) -> None:
+    """Small map beside the search box, zoomed to the matched district (F-03)."""
+    geojson = load_district_geojson(df["county"].iloc[0])
+    feature = next(f for f in geojson["features"] if f["properties"]["region_name"] == match.region_name)
+    center, zoom = map_view({"features": [feature]})
+    latitude, longitude = match_point(match, df)
+    fill = "rgba(209, 73, 91, 0.12)"
+    fig = go.Figure(
+        go.Choroplethmap(
+            geojson={"type": "FeatureCollection", "features": [feature]},
+            locations=[match.region_name],
+            featureidkey="properties.region_name",
+            z=[1],
+            colorscale=[[0, fill], [1, fill]],
+            showscale=False,
+            marker_line_color="#d1495b",
+            marker_line_width=3,
+            hoverinfo="skip",
+        )
+    )
+    fig.add_trace(
+        go.Scattermap(
+            lat=[latitude],
+            lon=[longitude],
+            mode="markers",
+            marker=go.scattermap.Marker(size=14, color="#d1495b"),
+            hovertext=[match.query],
+            hoverinfo="text",
+        )
+    )
+    fig.update_layout(
+        map={"style": "open-street-map", "center": center, "zoom": max(zoom - 0.8, 1)},
+        margin=dict(l=0, r=0, t=0, b=0),
+        height=300,
+        showlegend=False,
+    )
+    st.plotly_chart(fig, width="stretch", key="locator-map")
+    if match.latitude is not None:
+        st.caption(f"📍 紅點是「{match.query}」的位置，紅框是 {match.region_name}。")
+    else:
+        st.caption(f"📍 紅框是 {match.region_name}，紅點是該區的代表位置。")
+
+
+def _fill_query(key: str, value: str) -> None:
+    """Button callback: runs before the rerun, so the search box can still be changed."""
+    st.session_state[key] = value
+
+
+def render_address_search(ranked_df: pd.DataFrame, regions: pd.DataFrame) -> AddressMatch | None:
     with st.container(key="search-shell"):
         return _render_address_search_body(ranked_df, regions)
 
 
-def _render_address_search_body(ranked_df: pd.DataFrame, regions: pd.DataFrame) -> str | None:
+def _render_address_search_body(ranked_df: pd.DataFrame, regions: pd.DataFrame) -> AddressMatch | None:
     county = ranked_df["county"].iloc[0]
     suggestions = suggested_queries(county, ranked_df.sort_values("population", ascending=False)["region_name"].tolist())
     if county == DEFAULT_COUNTY:
@@ -775,14 +834,23 @@ def _render_address_search_body(ranked_df: pd.DataFrame, regions: pd.DataFrame) 
     )
     key = query_key(county)
     st.session_state.setdefault(key, default_query(county, regions))
-    query = st.text_input("搜尋地址或地標", key=key, placeholder=f"例如：{examples}")
+    # A submit button next to the box: on phones, Enter is awkward and the box only commits on blur.
+    # Columns stack on narrow screens, so the button then sits full width under the box.
+    input_col, submit_col = st.columns([5, 1], vertical_alignment="bottom")
+    with input_col:
+        query = st.text_input("搜尋地址或地標", key=key, placeholder=f"例如：{examples}")
+    with submit_col:
+        # Clicking only reruns; the click blurs the box first, so the typed text is used.
+        st.button("送出", key=f"search-submit-{county}", type="primary", width="stretch")
     cols = st.columns([1.2, 0.8])
     with cols[1]:
-        st.caption("建議查詢")
-        for item in suggestions:
-            st.write(f"- 🔎 {item}")
+        st.caption("建議查詢（點選即可搜尋）")
+        for index, item in enumerate(suggestions):
+            st.button(
+                f"🔎 {item}", key=f"suggest-{county}-{index}", on_click=_fill_query, args=(key, item), width="stretch"
+            )
 
-    match = resolve_address(query, regions, county)
+    match = locate_address(query, regions, county)
     if not match:
         st.warning(f"目前無法精準比對該地址，請輸入{county}的行政區名稱，或參考上方的建議查詢。")
         return None
@@ -791,6 +859,8 @@ def _render_address_search_body(ranked_df: pd.DataFrame, regions: pd.DataFrame) 
         st.rerun()
 
     selected_row = ranked_df[ranked_df["region_name"] == match.region_name].iloc[0]
+    with cols[0]:
+        render_locator_map(ranked_df, match)
     st.success(
         f"已將「{match.query}」定位到 {match.region_name}，信心等級：{match.confidence}，判定方式：{match.matched_by}。"
     )
@@ -827,7 +897,7 @@ def _render_address_search_body(ranked_df: pd.DataFrame, regions: pd.DataFrame) 
         badges = "".join([f'<span class="badge">{badge}</span>' for badge in score_badges(selected_row)])
         st.markdown(badges, unsafe_allow_html=True)
 
-    return selected_row["region_name"]
+    return match
 
 
 def render_breakdown(selected_row: pd.Series, weights: dict[str, float]) -> None:
@@ -862,15 +932,67 @@ def render_rankings(ranked_df: pd.DataFrame) -> None:
     st.dataframe(display_df, width="stretch", hide_index=True)
 
 
-def render_ai_panel(ranked_df: pd.DataFrame) -> None:
+AI_QUESTION_KEY = "ai-question"
+AI_MODEL_KEY = "ai-model"
+AI_RESULT_KEY = "ai-result"
+AI_ASK_NOW_KEY = "ai-ask-now"
+NO_AI_LABEL = "不使用 AI（規則式回答）"
+QUICK_QUESTIONS = ["哪裡最適合學生租屋？", "哪區風險最低？", "推薦適合家庭居住的區域", "哪區空氣最好？"]
+
+
+def _ask_quick_question(value: str) -> None:
+    """Quick-question button: fill the box and ask at once, like the search suggestions."""
+    st.session_state[AI_QUESTION_KEY] = value
+    st.session_state[AI_ASK_NOW_KEY] = True
+
+
+def _show_answer(result: Answer) -> None:
+    with st.container(key="card-ai-answer"):
+        st.markdown('<div class="panel-title">AI 分析回應</div>', unsafe_allow_html=True)
+        # st.markdown without unsafe_allow_html: model output is shown as Markdown, never as raw HTML.
+        st.markdown(result.text)
+        if result.model:
+            st.caption(f"由 {result.model} 依目前縣市與權重的資料回答；AI 回答可能有誤，請對照上方分數。")
+        else:
+            st.caption("規則式回答：依關鍵字挑出對應指標最高的區域。")
+
+
+def render_ai_panel(ranked_df: pd.DataFrame, weights: dict[str, float]) -> None:
     st.markdown('<div class="section-title">AI 決策問答</div>', unsafe_allow_html=True)
-    quick_questions = ["哪裡最適合學生租屋？", "哪區風險最低？", "推薦適合家庭居住的區域"]
-    selected_quick = st.selectbox("快速情境", quick_questions)
-    question = st.text_input("或自行輸入問題", value=selected_quick)
-    st.markdown(
-        f'<div class="card"><div class="panel-title">AI 分析回應</div><div class="panel-copy">{answer_question(question, ranked_df)}</div></div>',
-        unsafe_allow_html=True,
-    )
+    labels = [option.label for option in available_models()] + [NO_AI_LABEL]
+    choice = st.selectbox("回答模型", labels, key=AI_MODEL_KEY)
+    st.caption("快速情境（點選即可提問）")
+    quick_cols = st.columns(2)
+    for index, item in enumerate(QUICK_QUESTIONS):
+        with quick_cols[index % 2]:
+            st.button(item, key=f"ai-quick-{index}", on_click=_ask_quick_question, args=(item,), width="stretch")
+    st.session_state.setdefault(AI_QUESTION_KEY, QUICK_QUESTIONS[0])
+    input_col, submit_col = st.columns([5, 1], vertical_alignment="bottom")
+    with input_col:
+        question = st.text_input("或自行輸入問題", key=AI_QUESTION_KEY)
+    with submit_col:
+        asked = st.button("送出", key="ai-ask", type="primary", width="stretch")
+    ask_now = st.session_state.pop(AI_ASK_NOW_KEY, False)
+
+    if choice == NO_AI_LABEL:
+        _show_answer(answer(question, ranked_df, RULE_BASED))
+        return
+
+    # An LLM call takes seconds, and Streamlit reruns on every widget change, so only call on request.
+    request = (question.strip(), choice, ranked_df["county"].iloc[0], tuple(sorted(weights.items())))
+    if asked or ask_now:
+        with st.spinner(f"{choice} 回答中…"):
+            st.session_state[AI_RESULT_KEY] = (request, answer(question, ranked_df, choice, weights))
+    stored = st.session_state.get(AI_RESULT_KEY)
+    if not stored:
+        st.info("選擇快速情境，或輸入問題後按「送出」。")
+        return
+    if stored[0] != request:
+        st.info("問題、模型、縣市或權重已變更，按「送出」取得新的回答。")
+        return
+    if stored[1].fallback:
+        st.warning("AI 暫時無法回應，以下改用規則式回答。")
+    _show_answer(stored[1])
 
 
 def render_region_analysis(ranked_df: pd.DataFrame, weights: dict[str, float], default_region: str | None) -> None:
@@ -964,9 +1086,10 @@ def run_app() -> None:
     render_metrics(ranked_df)
     render_section_nav()
 
-    queried_region = render_address_search(ranked_df, regions)
+    match = render_address_search(ranked_df, regions)
+    queried_region = match.region_name if match else None
     render_section_banner("Overview", "區域地圖總覽", "從地圖、點位大小與分數排行一起判讀各區域的空間分布。")
-    render_map(ranked_df, queried_region)
+    render_map(ranked_df, match)
     render_rankings(ranked_df)
 
     render_section_banner("Insight", "AI 與單區分析", "這裡集中呈現單一區域的加權拆解、摘要判讀與 AI 建議。")
@@ -974,7 +1097,7 @@ def run_app() -> None:
     with left:
         render_region_analysis(ranked_df, weights, queried_region)
     with right:
-        render_ai_panel(ranked_df)
+        render_ai_panel(ranked_df, weights)
 
     render_section_banner("Compare", "區域比較與匯出", "直接往下延伸到多區比較與資料下載，整個分析流程不需要切換頁籤。")
     render_compare(ranked_df)

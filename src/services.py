@@ -6,7 +6,7 @@ import json
 
 from src.config import DATA_META_PATH, DEFAULT_COUNTY, DEFAULT_WEIGHTS
 from src.data_loader import list_counties, load_all_regions, load_regions
-from src.resolver import county_of, resolve_address
+from src.resolver import county_of, locate_address
 from src.scoring import calculate_livability_score, normalize_weights
 from src.summary import generate_region_summary, persona_recommendations, score_badges
 
@@ -75,7 +75,7 @@ def resolve_query(
     query: str, weights: dict[str, float] | None = None, county: str | None = DEFAULT_COUNTY
 ) -> dict[str, object] | None:
     """Resolve within ``county`` first, then the whole country; the region is ranked within its own county."""
-    match = resolve_address(query, load_all_regions(), county)
+    match = locate_address(query, load_all_regions(), county)
     if not match:
         return None
     ranked = load_ranked_regions(weights, county_of(match.region_name))

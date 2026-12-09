@@ -6,6 +6,8 @@ from dataclasses import dataclass
 
 import pandas as pd
 
+from src.geocoding import geocode_region
+
 
 @dataclass(frozen=True)
 class AddressMatch:
@@ -13,6 +15,9 @@ class AddressMatch:
     region_name: str
     confidence: str
     matched_by: str
+    # The geocoded point, when the match came from the geocoding provider; None otherwise.
+    latitude: float | None = None
+    longitude: float | None = None
 
 
 ADDRESS_ALIASES = {
@@ -118,6 +123,11 @@ def resolve_address(query: str, df: pd.DataFrame, county: str | None = None) -> 
     mentioned = _first_match(text, {normalize_query(name): name for name in counties})
     scope = mentioned or county
     scoped = [name for name in region_names if county_of(name) == scope] if scope else region_names
+    if mentioned:
+        # Match districts only in the rest of the query: a county name contains the short name of its
+        # same-name city (彰化縣 -> 彰化市, 苗栗縣 -> 苗栗市), so 彰化縣新興國小 resolved to 彰化市 and
+        # was never geocoded (it is in 鹿港鎮). 彰化縣彰化市 still matches through 彰化市.
+        text = text.replace(normalize_query(mentioned), "", 1)
 
     region_name = _first_match(text, _full_names(scoped))
     if region_name:
@@ -143,6 +153,27 @@ def resolve_address(query: str, df: pd.DataFrame, county: str | None = None) -> 
 
     return None
 
+
+
+def locate_address(query: str, df: pd.DataFrame, county: str | None = None) -> AddressMatch | None:
+    """resolve_address, then the geocoding provider for addresses and places it cannot match (F-03).
+
+    With GEOCODING_PROVIDER=local (the default) this is exactly resolve_address.
+    """
+    match = resolve_address(query, df, county)
+    if match or not normalize_query(query):
+        return match
+    found = geocode_region(query.strip())
+    if not found or found["region_name"] not in set(df["region_name"]):
+        return None
+    return AddressMatch(
+        query.strip(),
+        str(found["region_name"]),
+        "中",
+        f"地址定位：{found['display_name']}",
+        float(found["latitude"]),
+        float(found["longitude"]),
+    )
 
 TAICHUNG_SUGGESTIONS = ["逢甲夜市", "草悟道", "台中火車站", "文心森林公園", "台中市西屯區"]
 
