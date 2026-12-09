@@ -1,0 +1,34 @@
+# docker compose up --build
+#   Streamlit: http://localhost:8501
+#   FastAPI:   http://127.0.0.1:8000/health (docs at /docs)
+# Settings (LLM_*, CF_ACCESS_*, GEOCODING_*) are read from .env at run time; .env is not copied into the image.
+x-common: &common
+  build: .
+  image: livability-ai-platform:latest
+  env_file:
+    - path: .env
+      required: false
+  restart: unless-stopped
+
+services:
+  api:
+    <<: *common
+    command: ["api"]
+    ports:
+      - "8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  app:
+    <<: *common
+    command: ["app"]
+    ports:
+      - "8501:8501"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8501/_stcore/health')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3

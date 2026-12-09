@@ -1,0 +1,17 @@
+# Keep secrets and local environments out of the build context.
+.env
+.env.*
+.streamlit/secrets.toml
+.git/
+.venv/
+**/__pycache__/
+*.pyc
+.pytest_cache/
+.vscode/
+.devcontainer/
+.github/
+docs/
+tests/
+scripts/
+Dockerfile
+docker-compose.yml
